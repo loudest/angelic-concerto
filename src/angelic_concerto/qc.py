@@ -3,8 +3,16 @@
 import json
 import math
 import os
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import soundfile as sf
+
+SEPARATION_BANDS: List[Tuple[str, float, float]] = [
+    ("low", 40.0, 250.0),
+    ("low_mid", 250.0, 800.0),
+    ("presence", 800.0, 3500.0),
+    ("air", 3500.0, 12000.0),
+]
 
 
 def _db(x: float) -> float:
@@ -134,3 +142,339 @@ def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = No
         "tail_peak_db": tail_peak,
         "sections": section_stats,
     }
+
+
+def analyze_stem_separation(
+    stem_dir: str,
+    score_json_path: Optional[str] = None,
+    active_threshold_db: float = -42.0,
+    collision_threshold: float = 0.55,
+) -> Dict[str, Any]:
+    """
+    Compute real audio-domain inter-stem spectral collision & separation metrics across rendered WAV stems:
+      - Pairwise spectral energy overlap across 4 bands: Low (40-250 Hz), Low-Mid (250-800 Hz),
+        Presence (800-3500 Hz), and Air (3.5-12 kHz)
+      - Simultaneous active stem counts per 1-second window (overall & per frequency band)
+      - Dynamic range & breathing contrast across intimate vs climax movements
+      - Ranked list of flagged high-collision stem pairs
+    """
+    if not os.path.isdir(stem_dir):
+        raise FileNotFoundError(f"Stem directory not found: {stem_dir}")
+
+    wav_files = sorted(
+        f for f in os.listdir(stem_dir)
+        if f.lower().endswith(".wav") and not f.startswith(".") and os.path.isfile(os.path.join(stem_dir, f))
+    )
+    if not wav_files:
+        return {
+            "stem_dir": stem_dir,
+            "stem_count": 0,
+            "duration_sec": 0.0,
+            "sample_rate": 0,
+            "bands_hz": {name: [lo, hi] for name, lo, hi in SEPARATION_BANDS},
+            "active_stems_per_sec": {"mean": 0.0, "median": 0.0, "p90": 0.0, "max": 0, "max_at_sec": 0.0},
+            "dynamic_contrast": {
+                "overall_rms_range_db": 0.0,
+                "intimate_rms_db": -120.0,
+                "climax_rms_db": -120.0,
+                "breathing_contrast_db": 0.0,
+                "quiet_window_ratio": 0.0,
+                "movements": [],
+            },
+            "band_crowding": {name: {"mean_active": 0.0, "max_active": 0} for name, _, _ in SEPARATION_BANDS},
+            "pairwise_summary": {
+                "total_pairs": 0,
+                "mean_collision_score": 0.0,
+                "max_collision_score": 0.0,
+                "high_collision_count": 0,
+                "collision_threshold": float(collision_threshold),
+            },
+            "high_collision_pairs": [],
+            "top_pairs": [],
+            "stems": [],
+        }
+
+    # Inspect metadata first so all stems align on a common 1-second grid without holding raw audio in RAM.
+    max_frames = 0
+    sr = 48000
+    for idx, fname in enumerate(wav_files):
+        info = sf.info(os.path.join(stem_dir, fname))
+        if idx == 0:
+            sr = int(info.samplerate)
+        max_frames = max(max_frames, int(info.frames))
+
+    win_frames = min(max_frames, sr) if max_frames > 0 else sr
+    win_sec = win_frames / float(sr)
+    n_windows = max(1, int(math.ceil(max_frames / float(win_frames))))
+    dur_sec = max_frames / float(sr)
+
+    nfft = min(4096, 1 << int(math.floor(math.log2(max(64, win_frames)))))
+    hop = max(32, nfft // 2)
+    hann = np.hanning(nfft).astype(np.float32)
+    win_norm = float(np.sum(hann ** 2)) + 1e-18
+    freqs = np.fft.rfftfreq(nfft, 1.0 / float(sr))
+    band_masks = [(freqs >= lo) & (freqs < hi) for _, lo, hi in SEPARATION_BANDS]
+    band_names = [name for name, _, _ in SEPARATION_BANDS]
+
+    n_stems = len(wav_files)
+    band_energy = np.zeros((n_stems, n_windows, len(SEPARATION_BANDS)), dtype=np.float64)
+    win_power = np.zeros((n_stems, n_windows), dtype=np.float64)
+    active_mat = np.zeros((n_stems, n_windows), dtype=bool)
+    stem_summaries: List[Dict[str, Any]] = []
+
+    for s_idx, fname in enumerate(wav_files):
+        data, file_sr = sf.read(os.path.join(stem_dir, fname), dtype="float32", always_2d=True)
+        if data.shape[1] == 1:
+            data = np.repeat(data, 2, axis=1)
+
+        peak = float(np.max(np.abs(data))) if len(data) else 0.0
+        rms = float(np.sqrt(np.mean(data ** 2))) if len(data) else 0.0
+        rms_l = float(np.sqrt(np.mean(data[:, 0] ** 2))) if len(data) else 0.0
+        rms_r = float(np.sqrt(np.mean(data[:, 1] ** 2))) if len(data) else 0.0
+        pan_est = (rms_r - rms_l) / (rms_r + rms_l + 1e-12)
+
+        mono = 0.5 * (data[:, 0] + data[:, 1])
+        n_samp = len(mono)
+
+        for w in range(n_windows):
+            start = w * win_frames
+            if start >= n_samp:
+                break
+            seg = mono[start:min(n_samp, start + win_frames)]
+            if len(seg) == 0:
+                continue
+            pwr = float(np.mean(seg.astype(np.float64) ** 2))
+            win_power[s_idx, w] = pwr
+            w_rms_db = 10.0 * math.log10(max(pwr, 1e-24))
+            if w_rms_db > active_threshold_db:
+                active_mat[s_idx, w] = True
+
+            if len(seg) < nfft:
+                padded = np.zeros(nfft, dtype=np.float32)
+                padded[:len(seg)] = seg
+                frames = padded[None, :]
+            else:
+                n_fr = 1 + (len(seg) - nfft) // hop
+                strides = (seg.strides[0] * hop, seg.strides[0])
+                frames = np.lib.stride_tricks.as_strided(seg, shape=(n_fr, nfft), strides=strides)
+
+            spec_pow = np.abs(np.fft.rfft(frames * hann[None, :], axis=-1)) ** 2
+            # Parseval-calibrated mean power per frequency bin across the window
+            mean_psd = np.mean(spec_pow, axis=0) / (win_norm * float(nfft) * 0.5)
+            for b_idx, mask in enumerate(band_masks):
+                band_energy[s_idx, w, b_idx] = float(np.sum(mean_psd[mask]))
+
+        tot_b = np.sum(band_energy[s_idx], axis=0)
+        tot_b_sum = float(np.sum(tot_b)) + 1e-24
+        band_pct = {band_names[b]: round(100.0 * float(tot_b[b]) / tot_b_sum, 2) for b in range(len(band_names))}
+        dom_band = band_names[int(np.argmax(tot_b))] if tot_b_sum > 1e-20 else "none"
+        act_sec = int(np.sum(active_mat[s_idx])) * win_sec
+
+        stem_summaries.append({
+            "filename": fname,
+            "peak_db": round(_db(peak), 2),
+            "rms_db": round(_db(rms), 2),
+            "active_sec": round(act_sec, 2),
+            "active_ratio": round(float(np.mean(active_mat[s_idx])), 4),
+            "pan_est": round(pan_est, 3),
+            "dominant_band": dom_band,
+            "band_pct": band_pct,
+        })
+
+    # Simultaneous active stem count per window (overall & per frequency band)
+    active_per_win = np.sum(active_mat, axis=0)
+    max_active = int(np.max(active_per_win)) if n_windows > 0 else 0
+    max_active_sec = round(int(np.argmax(active_per_win)) * win_sec, 2) if n_windows > 0 else 0.0
+
+    band_active_thresh_pow = 10.0 ** ((active_threshold_db - 6.0) / 10.0)
+    band_crowding: Dict[str, Dict[str, Any]] = {}
+    for b_idx, bname in enumerate(band_names):
+        b_act = np.sum(band_energy[:, :, b_idx] > band_active_thresh_pow, axis=0)
+        band_crowding[bname] = {
+            "mean_active": round(float(np.mean(b_act)), 2),
+            "max_active": int(np.max(b_act)) if len(b_act) else 0,
+        }
+
+    # Dynamic range & breathing contrast across movements (or global time windows)
+    mix_pwr_per_win = np.sum(win_power, axis=0)
+    mix_rms_per_win = np.array([10.0 * math.log10(max(float(p), 1e-24)) for p in mix_pwr_per_win], dtype=np.float64)
+    active_mix_mask = mix_rms_per_win > -65.0
+    if np.any(active_mix_mask):
+        act_vals = mix_rms_per_win[active_mix_mask]
+        overall_rms_range_db = float(np.percentile(act_vals, 95) - np.percentile(act_vals, 10))
+        quiet_thresh = max(1, int(round(0.35 * max(1, max_active))))
+        quiet_window_ratio = float(np.mean(active_per_win[active_mix_mask] <= quiet_thresh))
+    else:
+        overall_rms_range_db = 0.0
+        quiet_window_ratio = 1.0
+
+    segments: List[Tuple[str, float, float]] = []
+    if score_json_path and os.path.isfile(score_json_path):
+        with open(score_json_path, "r") as f:
+            spec = json.load(f)
+        cur_t = 0.0
+        for seg in spec.get("segments", []):
+            if isinstance(seg, dict) and "start_sec" in seg and "end_sec" in seg:
+                segments.append((str(seg.get("name", "Movement")), float(seg["start_sec"]), float(seg["end_sec"])))
+            elif isinstance(seg, (list, tuple)) and len(seg) >= 4:
+                seg_dur = float(seg[2]) * 4.0 * 60.0 / max(1.0, float(seg[3]))
+                segments.append((str(seg[0]), cur_t, cur_t + seg_dur))
+                cur_t += seg_dur
+
+    movement_stats: List[Dict[str, Any]] = []
+    if segments:
+        for name, t0, t1 in segments:
+            w0 = max(0, int(math.floor(t0 / win_sec)))
+            w1 = min(n_windows, max(w0 + 1, int(math.ceil(t1 / win_sec))))
+            seg_act = active_per_win[w0:w1]
+            seg_pwr = mix_pwr_per_win[w0:w1]
+            seg_rms_db = 10.0 * math.log10(max(float(np.mean(seg_pwr)), 1e-24)) if len(seg_pwr) else -120.0
+            seg_be = np.sum(band_energy[:, w0:w1, :], axis=(0, 1))
+            seg_be_tot = float(np.sum(seg_be)) + 1e-24
+            movement_stats.append({
+                "name": name,
+                "start_sec": round(t0, 3),
+                "end_sec": round(t1, 3),
+                "mean_active_stems": round(float(np.mean(seg_act)), 2) if len(seg_act) else 0.0,
+                "max_active_stems": int(np.max(seg_act)) if len(seg_act) else 0,
+                "mix_rms_db": round(seg_rms_db, 2),
+                "band_pct": {band_names[b]: round(100.0 * float(seg_be[b]) / seg_be_tot, 2) for b in range(len(band_names))},
+            })
+        non_silent_mvt_rms = [m["mix_rms_db"] for m in movement_stats if m["mix_rms_db"] > -65.0]
+        if non_silent_mvt_rms:
+            intimate_rms_db = float(min(non_silent_mvt_rms))
+            climax_rms_db = float(max(non_silent_mvt_rms))
+        else:
+            intimate_rms_db = -120.0
+            climax_rms_db = -120.0
+    else:
+        if np.any(active_mix_mask):
+            intimate_rms_db = float(np.percentile(mix_rms_per_win[active_mix_mask], 15))
+            climax_rms_db = float(np.percentile(mix_rms_per_win[active_mix_mask], 95))
+        else:
+            intimate_rms_db = -120.0
+            climax_rms_db = -120.0
+
+    breathing_contrast_db = max(0.0, climax_rms_db - intimate_rms_db)
+
+    # Pairwise 4-band spectral collision metrics across all stem pairs
+    amp_mat = np.sqrt(np.maximum(band_energy, 0.0))
+    total_stem_e = np.sum(band_energy, axis=(1, 2))
+    active_counts_per_stem = np.sum(active_mat, axis=1)
+    min_co_windows = 1 if n_windows <= 10 else 3
+
+    all_pairs: List[Dict[str, Any]] = []
+    for i in range(n_stems):
+        for j in range(i + 1, n_stems):
+            co_mask = active_mat[i] & active_mat[j]
+            co_wins = int(np.sum(co_mask))
+            denom_global = float(total_stem_e[i] + total_stem_e[j]) + 1e-24
+            global_overlap = float(2.0 * np.sum(amp_mat[i] * amp_mat[j]) / denom_global)
+
+            if co_wins > 0:
+                co_ei = band_energy[i, co_mask, :]
+                co_ej = band_energy[j, co_mask, :]
+                co_ai = amp_mat[i, co_mask, :]
+                co_aj = amp_mat[j, co_mask, :]
+                co_denom = float(np.sum(co_ei) + np.sum(co_ej)) + 1e-24
+                cov = co_wins / float(max(1, min(int(active_counts_per_stem[i]), int(active_counts_per_stem[j]))))
+                cov_w = math.sqrt(min(1.0, cov))
+                band_contribs = [
+                    float(2.0 * np.sum(co_ai[:, b] * co_aj[:, b]) / co_denom) * cov_w
+                    for b in range(len(band_names))
+                ]
+                collision_score = float(sum(band_contribs))
+                dom_b_idx = int(np.argmax(band_contribs))
+                dom_band = band_names[dom_b_idx] if collision_score > 1e-6 else "none"
+            else:
+                band_contribs = [0.0] * len(band_names)
+                collision_score = 0.0
+                dom_band = "none"
+
+            pan_sep = abs(float(stem_summaries[i]["pan_est"]) - float(stem_summaries[j]["pan_est"]))
+            all_pairs.append({
+                "stem_a": wav_files[i],
+                "stem_b": wav_files[j],
+                "collision_score": round(collision_score, 4),
+                "global_overlap": round(global_overlap, 4),
+                "dominant_band": dom_band,
+                "band_overlaps": {band_names[b]: round(band_contribs[b], 4) for b in range(len(band_names))},
+                "co_active_sec": round(co_wins * win_sec, 2),
+                "pan_separation": round(pan_sep, 3),
+                "_co_wins": co_wins,
+            })
+
+    all_pairs.sort(key=lambda x: x["collision_score"], reverse=True)
+    high_collision_pairs = [
+        {k: v for k, v in p.items() if k != "_co_wins"}
+        for p in all_pairs
+        if p["collision_score"] >= collision_threshold and p["_co_wins"] >= min_co_windows
+    ]
+    top_pairs = [{k: v for k, v in p.items() if k != "_co_wins"} for p in all_pairs[:15]]
+    scores = [p["collision_score"] for p in all_pairs]
+
+    report: Dict[str, Any] = {
+        "stem_dir": stem_dir,
+        "stem_count": n_stems,
+        "duration_sec": round(dur_sec, 3),
+        "sample_rate": sr,
+        "bands_hz": {name: [lo, hi] for name, lo, hi in SEPARATION_BANDS},
+        "active_stems_per_sec": {
+            "mean": round(float(np.mean(active_per_win)), 2),
+            "median": round(float(np.median(active_per_win)), 2),
+            "p90": round(float(np.percentile(active_per_win, 90)), 2),
+            "max": max_active,
+            "max_at_sec": max_active_sec,
+        },
+        "dynamic_contrast": {
+            "overall_rms_range_db": round(overall_rms_range_db, 2),
+            "intimate_rms_db": round(intimate_rms_db, 2),
+            "climax_rms_db": round(climax_rms_db, 2),
+            "breathing_contrast_db": round(breathing_contrast_db, 2),
+            "quiet_window_ratio": round(quiet_window_ratio, 4),
+            "movements": movement_stats,
+        },
+        "band_crowding": band_crowding,
+        "pairwise_summary": {
+            "total_pairs": len(all_pairs),
+            "mean_collision_score": round(float(np.mean(scores)), 4) if scores else 0.0,
+            "max_collision_score": round(float(max(scores)), 4) if scores else 0.0,
+            "high_collision_count": len(high_collision_pairs),
+            "collision_threshold": float(collision_threshold),
+        },
+        "high_collision_pairs": high_collision_pairs,
+        "top_pairs": top_pairs,
+        "stems": stem_summaries,
+    }
+
+    print(f"=== INTER-STEM SPECTRAL SEPARATION QC: {stem_dir} ({n_stems} stems, {dur_sec:.2f}s) ===")
+    print(
+        f"Active stems/sec : mean={report['active_stems_per_sec']['mean']:.2f} | "
+        f"p90={report['active_stems_per_sec']['p90']:.1f} | "
+        f"max={max_active} (@ {max_active_sec:.1f}s)"
+    )
+    print(
+        f"Dynamic contrast : breathing={breathing_contrast_db:.2f} dB "
+        f"(intimate={intimate_rms_db:+.1f} dB -> climax={climax_rms_db:+.1f} dB) | "
+        f"p95-p10={overall_rms_range_db:.2f} dB"
+    )
+    print(
+        f"Band crowding    : "
+        + " | ".join(
+            f"{b}={band_crowding[b]['mean_active']:.1f} avg / {band_crowding[b]['max_active']} max"
+            for b in band_names
+        )
+    )
+    print(
+        f"Pairwise overlap : mean={report['pairwise_summary']['mean_collision_score']:.3f} | "
+        f"max={report['pairwise_summary']['max_collision_score']:.3f} | "
+        f"flagged(>={collision_threshold:.2f})={len(high_collision_pairs)}/{len(all_pairs)}"
+    )
+    if high_collision_pairs:
+        print("Top flagged stem collisions:")
+        for p in high_collision_pairs[:8]:
+            print(
+                f"  - {p['stem_a']} <-> {p['stem_b']} | score={p['collision_score']:.3f} "
+                f"| dom={p['dominant_band']} | co={p['co_active_sec']:.1f}s | pan_sep={p['pan_separation']:.2f}"
+            )
+    return report

@@ -13,8 +13,15 @@ from angelic_concerto.acoustics import apply_hall_convolution, build_concert_hal
 from angelic_concerto.agent import AngelicMaestroAgent, load_skill_context
 from angelic_concerto.blueprint_compiler import compile_blueprint_to_score
 from angelic_concerto.cli import main as cli_main
-from angelic_concerto.composer import ConductorMap, OrchTrack
-from angelic_concerto.qc import analyze_master
+from angelic_concerto.composer import (
+    ConductorMap,
+    OrchTrack,
+    VALID_ROLES,
+    audit_score_collisions,
+    place_expressive_melody,
+    voice_lead_chord,
+)
+from angelic_concerto.qc import analyze_master, analyze_stem_separation
 from angelic_concerto.renderer import render_one_track
 from angelic_concerto.sfz_parser import parse_note, parse_sfz
 from angelic_concerto.validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
@@ -348,6 +355,211 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             "symphonic-mastering-qc",
         ):
             self.assertTrue(os.path.isfile(os.path.join(repo_root, "skills", skill, "SKILL.md")))
+
+    def test_voice_lead_chord_smooth_motion(self):
+        """Verify voice_lead_chord minimizes voice leaps, retains common tones, and obeys register bounds."""
+        lo, hi = 48, 76
+        progression = [
+            [50, 53, 57, 62],  # Dm9 inner
+            [43, 50, 55, 59],  # G Maj
+            [46, 53, 58, 62],  # Bbmaj7
+            [48, 55, 60, 64],  # Cadd9
+            [45, 52, 55, 61],  # A7
+            [50, 53, 57, 62],  # Dm9
+        ]
+        voicings = []
+        prev = None
+        for chord in progression:
+            v = voice_lead_chord(prev, chord, lo=lo, hi=hi)
+            self.assertEqual(len(v), len(chord))
+            self.assertEqual(v, sorted(v))
+            self.assertTrue(all(lo <= p <= hi for p in v))
+            self.assertEqual(sorted(p % 12 for p in v), sorted(p % 12 for p in chord))
+            voicings.append(v)
+            prev = v
+
+        # Common tone D (pc=2) stays fixed between Dm9 -> G Maj (voicings[0] -> voicings[1])
+        self.assertTrue(any(a == b and a % 12 == 2 for a, b in zip(voicings[0], voicings[1])))
+
+        # Total voice-led step distance must be small and strictly smoother than raw jumping chords
+        vl_steps = [abs(b - a) for v0, v1 in zip(voicings[:-1], voicings[1:]) for a, b in zip(v0, v1)]
+        raw_steps = [abs(b - a) for c0, c1 in zip(progression[:-1], progression[1:]) for a, b in zip(sorted(c0), sorted(c1))]
+        self.assertLessEqual(sum(vl_steps) / float(len(vl_steps)), 2.5)
+        self.assertLessEqual(max(vl_steps), 5)
+        self.assertLess(sum(vl_steps), sum(raw_steps))
+
+    def test_place_expressive_melody_and_organic_rubato(self):
+        """Verify multi-scale ConductorMap rubato, phrase-arch velocity shaping, CC hairpins, portato & breath gaps."""
+        sr = 48000
+        cm = ConductorMap([("I. Pastoral", 0, 8, 100.0, 18.0)], sample_rate=sr)
+        self.assertAlmostEqual(cm.total_seconds, 19.2, places=6)
+        self.assertEqual(cm.beat_to_sec(0.0), 0.0)
+        self.assertAlmostEqual(cm.beat_to_sec(32.0), cm.total_seconds, places=6)
+
+        # Monotonic timeline & non-repeating rubato between bar 0..3 and bar 4..7
+        times = [cm.beat_to_sec(b * 0.5) for b in range(65)]
+        self.assertTrue(all(times[i] < times[i + 1] for i in range(len(times) - 1)))
+        base_bar_sec = 4.0 * 60.0 / 100.0
+        off_p1 = [cm.beat_to_sec(b * 0.5) - (b * 0.5) * (60.0 / 100.0) for b in range(1, 32)]
+        off_p2 = [cm.beat_to_sec(16.0 + b * 0.5) - (4.0 * base_bar_sec + (b * 0.5) * (60.0 / 100.0)) for b in range(1, 32)]
+        self.assertGreater(max(abs(a - b) for a, b in zip(off_p1, off_p2)), 1e-4)
+
+        tr = OrchTrack(
+            cm, "solo_flute.wav", ["dummy.sfz"], (60, 96),
+            role="solo", max_gain_db=16.0, rng=__import__("random").Random(7),
+        )
+        # Phrase 1 (bars 0-3, includes repeated pitch at bo=4.0/6.0 and apex at bo=8.0),
+        # Phrase 2 (bars 4-7, separated across the 4-bar boundary at bo=16.0)
+        melody = [
+            (0.0, 69, 2.0),
+            (2.0, 72, 2.0),
+            (4.0, 74, 2.0),
+            (6.0, 74, 2.0),   # Repeated pitch -> portato separation
+            (8.0, 81, 4.0),   # Melodic apex
+            (12.0, 77, 2.0),
+            (14.0, 74, 2.0),  # End of phrase 1 -> breath before bo=16.0
+            (16.0, 72, 2.0),  # Start of phrase 2
+            (18.0, 76, 2.0),
+            (20.0, 79, 4.0),
+            (24.0, 74, 4.0),
+        ]
+        place_expressive_melody(
+            tr, 0, melody, transpose=0, base_vel=96,
+            phrase_arch=True, breath_beats=0.08, dynamic_hairpin=True, legato_overlap=0.04,
+        )
+        td = tr.to_dict()
+        self.assertEqual(td["role"], "solo")
+        self.assertEqual(td["max_gain_db"], 16.0)
+        self.assertEqual(len(td["notes"]), len(melody))
+
+        vels = [n[3] for n in td["notes"]]
+        self.assertGreaterEqual(max(vels) - min(vels), 14)
+        self.assertGreater(vels[4], vels[0])  # Apex brighter than opening pickup
+        self.assertGreater(vels[4], vels[6])  # Tapered cadential release
+
+        # Breath gap between last note of phrase 1 (idx 6) and first note of phrase 2 (idx 7)
+        breath_sec = (td["notes"][7][0] - td["notes"][6][1]) / float(sr)
+        self.assertGreater(breath_sec, 0.025)
+
+        # Portato gap between repeated pitches (idx 2 -> idx 3), legato overlap on stepwise rise (idx 0 -> idx 1)
+        self.assertLess(td["notes"][2][1], td["notes"][3][0])
+        self.assertGreater(td["notes"][0][1], td["notes"][1][0])
+
+        # Dynamic CC1/CC11 hairpins generated and shaped
+        self.assertGreaterEqual(len(td["cc1"]), 10)
+        self.assertGreaterEqual(len(td["cc11"]), 10)
+        cc1_vals = [pt[1] for pt in td["cc1"]]
+        self.assertGreater(max(cc1_vals) - min(cc1_vals), 12.0)
+
+    def test_audit_score_collisions_chronicles_v2_and_synthetic_clash(self):
+        """Verify upgraded Chronicles passes strict collision & non-repetition gates while clashes are caught."""
+        import importlib.util
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        preset_path = os.path.join(repo_root, "presets", "chronicles_of_the_mana_tree.py")
+        spec = importlib.util.spec_from_file_location("chronicles_v2_audit", preset_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = os.path.join(tmp, "chronicles_v2.json")
+            payload = mod.compose(out_json)
+            self.assertEqual(validate_score_payload(payload), [])
+            self.assertEqual(payload["total_samples"], 420 * 48000)
+            self.assertAlmostEqual(payload["total_seconds"], 420.0, places=6)
+            self.assertEqual(len(payload["tracks"]), 38)
+            self.assertTrue(all(t.get("role") in VALID_ROLES for t in payload["tracks"]))
+
+            audit = audit_score_collisions(payload)
+            self.assertEqual(audit["non_empty_tracks"], 38)
+            self.assertLessEqual(audit["max_simultaneous_tracks_per_bar"], 20)
+            self.assertLessEqual(audit["avg_simultaneous_tracks_per_bar"], 12.0)
+            self.assertLessEqual(audit["eighth_note_grid_collision_rate"], 0.15)
+            self.assertLessEqual(audit["eighth_note_3plus_collision_rate"], 0.10)
+            self.assertEqual(audit["legato_staccato_overlap_bars"], 0)
+            self.assertLessEqual(audit["max_bass_stacking"], 5)
+            self.assertLessEqual(audit["max_midrange_stacking"], 7)
+            self.assertLessEqual(audit["max_unison_pitch_tracks"], 3)
+            self.assertLessEqual(audit["verbatim_phrase_repetition_score"], 0.10)
+
+        # Negative control: synthetic colliding + verbatim-looping score MUST trigger high collision metrics
+        cm = ConductorMap([("Clash", 0, 8, 120.0, 0.0)], sample_rate=48000)
+        t_piano = OrchTrack(cm, "01_piano.wav", ["p.sfz"], (21, 108), role="rhythm")
+        t_harp = OrchTrack(cm, "02_harp.wav", ["h.sfz"], (24, 100), role="rhythm")
+        t_marimba = OrchTrack(cm, "03_marimba.wav", ["m.sfz"], (45, 96), role="rhythm")
+        t_vln_leg = OrchTrack(cm, "04_violins1_leg.wav", ["vl.sfz"], (55, 100), role="lead")
+        t_vln_stac = OrchTrack(cm, "05_violins1_stac.wav", ["vs.sfz"], (55, 100), role="rhythm")
+        for b in range(8):
+            for s in range(8):
+                bt = b * 4.0 + s * 0.5
+                t_piano.note(62, bt, 0.45, 100, jitter_ms=0.0)
+                t_harp.note(62, bt, 0.45, 100, jitter_ms=0.0)
+                t_marimba.note(62, bt, 0.45, 100, jitter_ms=0.0)
+                t_vln_stac.note(62, bt, 0.45, 100, jitter_ms=0.0)
+        loop_mel = [(0.0, 69, 2.0), (2.0, 72, 2.0), (4.0, 74, 2.0), (6.0, 76, 2.0), (8.0, 74, 4.0), (12.0, 69, 4.0)]
+        for sb in (0, 4):
+            for bo, mp, dur in loop_mel:
+                t_vln_leg.note(mp, sb * 4.0 + bo, dur, 105, jitter_ms=0.0)
+        clash_payload = {
+            "sample_rate": 48000,
+            "total_samples": cm.total_samples,
+            "segments": cm.segments,
+            "tracks": [t.to_dict() for t in (t_piano, t_harp, t_marimba, t_vln_leg, t_vln_stac)],
+        }
+        clash_audit = audit_score_collisions(clash_payload)
+        self.assertGreater(clash_audit["eighth_note_grid_collision_rate"], 0.90)
+        self.assertGreaterEqual(clash_audit["legato_staccato_overlap_bars"], 8)
+        self.assertGreater(clash_audit["verbatim_phrase_repetition_score"], 0.40)
+
+    def test_analyze_stem_separation_clean_vs_colliding(self):
+        """Verify analyze_stem_separation distinguishes frequency/time-separated stems from colliding stems."""
+        sr = 48000
+        dur = 4.0
+        n = int(sr * dur)
+        t = np.arange(n, dtype=np.float32) / float(sr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clean_dir = os.path.join(tmp, "clean")
+            clash_dir = os.path.join(tmp, "clash")
+            os.makedirs(clean_dir, exist_ok=True)
+            os.makedirs(clash_dir, exist_ok=True)
+
+            # 1. Clean stems: distinct spectral bands + stereo pan + time separation
+            low_sig = 0.25 * np.sin(2.0 * math.pi * 110.0 * t)
+            mid_sig = 0.25 * np.sin(2.0 * math.pi * 520.0 * t)
+            pres_sig = 0.25 * np.sin(2.0 * math.pi * 2200.0 * t)
+            air_env = (t >= 2.0).astype(np.float32)
+            air_sig = 0.20 * np.sin(2.0 * math.pi * 6200.0 * t) * air_env
+
+            sf.write(os.path.join(clean_dir, "01_bass.wav"), np.stack([low_sig, low_sig], axis=1), sr, subtype="PCM_24")
+            sf.write(os.path.join(clean_dir, "02_cello.wav"), np.stack([mid_sig * 0.9, mid_sig * 0.3], axis=1), sr, subtype="PCM_24")
+            sf.write(os.path.join(clean_dir, "03_flute.wav"), np.stack([pres_sig * 0.3, pres_sig * 0.9], axis=1), sr, subtype="PCM_24")
+            sf.write(os.path.join(clean_dir, "04_celesta.wav"), np.stack([air_sig * 0.2, air_sig * 0.95], axis=1), sr, subtype="PCM_24")
+
+            clean_rep = analyze_stem_separation(clean_dir)
+            self.assertEqual(clean_rep["stem_count"], 4)
+            self.assertEqual(clean_rep["pairwise_summary"]["high_collision_count"], 0)
+            self.assertLess(clean_rep["pairwise_summary"]["max_collision_score"], 0.15)
+            dom_by_name = {s["filename"]: s["dominant_band"] for s in clean_rep["stems"]}
+            self.assertEqual(dom_by_name["01_bass.wav"], "low")
+            self.assertEqual(dom_by_name["02_cello.wav"], "low_mid")
+            self.assertEqual(dom_by_name["03_flute.wav"], "presence")
+            self.assertEqual(dom_by_name["04_celesta.wav"], "air")
+
+            # 2. Colliding stems: two loud stems clashing in low_mid (440+660 Hz) + one quiet background pad
+            clash_sig = 0.22 * np.sin(2.0 * math.pi * 440.0 * t) + 0.18 * np.sin(2.0 * math.pi * 660.0 * t)
+            soft_pad = 0.02 * np.sin(2.0 * math.pi * 500.0 * t)
+            sf.write(os.path.join(clash_dir, "01_clash_a.wav"), np.stack([clash_sig, clash_sig], axis=1), sr, subtype="PCM_24")
+            sf.write(os.path.join(clash_dir, "02_clash_b.wav"), np.stack([clash_sig, clash_sig], axis=1), sr, subtype="PCM_24")
+            sf.write(os.path.join(clash_dir, "03_soft_pad.wav"), np.stack([soft_pad, soft_pad], axis=1), sr, subtype="PCM_24")
+
+            clash_rep = analyze_stem_separation(clash_dir)
+            self.assertEqual(clash_rep["stem_count"], 3)
+            self.assertEqual(clash_rep["pairwise_summary"]["high_collision_count"], 1)
+            self.assertGreaterEqual(clash_rep["pairwise_summary"]["max_collision_score"], 0.85)
+            flagged = clash_rep["high_collision_pairs"][0]
+            self.assertEqual({flagged["stem_a"], flagged["stem_b"]}, {"01_clash_a.wav", "02_clash_b.wav"})
+            self.assertEqual(flagged["dominant_band"], "low_mid")
+            self.assertGreaterEqual(clash_rep["band_crowding"]["low_mid"]["max_active"], 2)
 
 
 if __name__ == "__main__":

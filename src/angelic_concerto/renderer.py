@@ -8,12 +8,28 @@ import os
 import platform
 import random
 import time
+from typing import Dict, Optional
 import numpy as np
 import soundfile as sf
 from scipy.signal import butter, sosfilt
 
 from .acoustics import apply_hall_convolution, build_concert_hall_irs
 from .sfz_parser import load_sample_cached, parse_sfz
+
+# Musical role-based headroom, stage-ER scaling, and Mid/Side stereo width profiles.
+# "ensemble" preserves 100% exact legacy `target_db` normalization for backwards compatibility;
+# explicit orchestral roles protect natural dynamics so delicate accompaniment never flattens
+# into soloists before hitting the SoundCraft console.
+ROLE_HEADROOM_PROFILES: Dict[str, Dict[str, Optional[float]]] = {
+    "ensemble":   {"ceiling_db": None, "max_gain_db": None, "hall_wet_scale": 1.00, "stereo_width": 1.00},
+    "solo":       {"ceiling_db": -4.2, "max_gain_db": 18.0, "hall_wet_scale": 0.85, "stereo_width": 0.92},
+    "lead":       {"ceiling_db": -4.8, "max_gain_db": 16.0, "hall_wet_scale": 0.95, "stereo_width": 1.00},
+    "counter":    {"ceiling_db": -6.5, "max_gain_db": 13.0, "hall_wet_scale": 0.95, "stereo_width": 1.04},
+    "rhythm":     {"ceiling_db": -7.5, "max_gain_db": 11.0, "hall_wet_scale": 0.80, "stereo_width": 1.00},
+    "pad":        {"ceiling_db": -9.0, "max_gain_db": 9.0,  "hall_wet_scale": 1.05, "stereo_width": 1.12},
+    "bass":       {"ceiling_db": -7.0, "max_gain_db": 12.0, "hall_wet_scale": 0.70, "stereo_width": 0.76},
+    "percussion": {"ceiling_db": -4.8, "max_gain_db": 14.0, "hall_wet_scale": 0.88, "stereo_width": 1.00},
+}
 
 
 class SampleBufC(ctypes.Structure):
@@ -278,7 +294,27 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
         total_frames, sr,
     )
 
-    out_buf = apply_hall_convolution(out_buf, tcfg.get("hall_tier", "mid_winds_keys"), hall_irs)
+    role = str(tcfg.get("role", "ensemble")).lower()
+    role_profile = ROLE_HEADROOM_PROFILES.get(role, ROLE_HEADROOM_PROFILES["ensemble"])
+
+    raw_wet_scale = tcfg.get("hall_wet_scale")
+    hall_wet_scale = float(raw_wet_scale if raw_wet_scale is not None else (role_profile["hall_wet_scale"] or 1.0))
+    out_buf = apply_hall_convolution(
+        out_buf,
+        tcfg.get("hall_tier", "mid_winds_keys"),
+        hall_irs,
+        wet_scale=hall_wet_scale,
+        pan=base_pan,
+    )
+
+    # Subtle Mid/Side stereo imaging refinement per musical role (no-op for width == 1.0)
+    raw_width = tcfg.get("stereo_width")
+    stereo_width = float(raw_width if raw_width is not None else (role_profile["stereo_width"] or 1.0))
+    if abs(stereo_width - 1.0) > 1e-4:
+        mid = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
+        side = 0.5 * (out_buf[:, 0] - out_buf[:, 1]) * stereo_width
+        out_buf[:, 0] = mid + side
+        out_buf[:, 1] = mid - side
 
     sos_dc = butter(1, 22.0, btype="highpass", fs=sr, output="sos")
     out_buf[:, 0] = sosfilt(sos_dc, out_buf[:, 0])
@@ -291,8 +327,24 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
     peak = float(np.max(np.abs(out_buf)))
     target_db = float(tcfg.get("target_db", -5.5))
+    normalize_exact = bool(tcfg.get("normalize_exact", False))
+
+    role_ceiling = role_profile.get("ceiling_db")
+    if role != "ensemble" and role_ceiling is not None and not normalize_exact:
+        effective_target_db = min(target_db, float(role_ceiling))
+    else:
+        effective_target_db = target_db
+
+    max_gain_db = tcfg.get("max_gain_db")
+    if max_gain_db is None:
+        max_gain_db = role_profile.get("max_gain_db")
     if peak > 1e-6:
-        out_buf *= (10.0 ** (target_db / 20.0)) / peak
+        desired_gain = (10.0 ** (effective_target_db / 20.0)) / peak
+        if max_gain_db is not None and not normalize_exact:
+            gain = min(desired_gain, 10.0 ** (float(max_gain_db) / 20.0))
+        else:
+            gain = desired_gain
+        out_buf *= gain
 
     peak_db = 20.0 * math.log10(max(float(np.max(np.abs(out_buf))), 1e-12))
     rms_db = 20.0 * math.log10(max(float(np.sqrt(np.mean(out_buf ** 2))), 1e-12))

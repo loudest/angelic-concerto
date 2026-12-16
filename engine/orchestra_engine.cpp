@@ -5,6 +5,8 @@
 //   - Catmull-Rom 4-point cubic resampling (zero-aliasing pitch shifting & 44.1k -> 48k conversion)
 //   - Equal-power Hann crossfade looping (honors SFZ loop points, WAV RIFF smpl chunks, & auto-sustain)
 //   - Full SFZ velocity & live CC1 dynamics crossfading (xfin/xfout lovel & locc1) + round-robin cycling
+//   - Deterministic anti-machine-gun per-note micro-variation (velocity-coupled attack bloom,
+//     per-note brightness/cutoff variance, bow/breath transient realism, & multi-desk phase decorrelation)
 //   - Dynamic 1-pole / 2-pole acoustic brightness filter modulated by CC1, CC11, velocity & keytrack
 //   - Organic delayed vibrato LFO bloom per acoustic player desk
 //   - Stereo-width-preserving concert stage balance panning
@@ -64,7 +66,7 @@ struct RegionDesc {
     int32_t loop_start;       // -1 if not set in SFZ
     int32_t loop_end;         // -1 if not set in SFZ
 
-    float cutoff_hz;          // <= 0 means no filter
+    float cutoff_hz;          // <= 0 means no explicit SFZ filter (engine applies natural acoustic micro-tone)
     float cutoff_cc1_hz;      // additional Hz at CC1=127
     float fil_veltrack_hz;    // additional Hz at Vel=127
     int32_t fil_keycenter;
@@ -89,6 +91,29 @@ struct VoiceEvent {
 
 static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline uint32_t hash_u32(uint32_t x) {
+    x += 0x9e3779b9u;
+    x = (x ^ (x >> 16)) * 0x85ebca6bu;
+    x = (x ^ (x >> 13)) * 0xc2b2ae35u;
+    return x ^ (x >> 16);
+}
+
+// Deterministic thread-safe float in [-1.0f, +1.0f]
+static inline float hash_signed(uint32_t seed) {
+    uint32_t h = hash_u32(seed);
+    return (static_cast<float>(h & 0x00FFFFFFu) * (1.0f / 8388607.5f)) - 1.0f;
+}
+
+// Deterministic thread-safe float in [0.0f, 1.0f]
+static inline float hash_unit(uint32_t seed) {
+    uint32_t h = hash_u32(seed);
+    return static_cast<float>(h & 0x00FFFFFFu) * (1.0f / 16777215.0f);
+}
+
+static inline float flush_denormal(float x) {
+    return (std::fabs(x) < 1e-20f) ? 0.0f : x;
 }
 
 static inline void sample_cubic(const float* data, int32_t n, double pos, float& outL, float& outR) {
@@ -142,56 +167,55 @@ void render_sfz_track(
     int32_t total_frames,
     int32_t out_sr
 ) {
+    if (!samples || !regions || !events || !out_stereo || num_samples <= 0 || num_regions <= 0 ||
+        num_events <= 0 || total_frames <= 0 || out_sr <= 0) {
+        return;
+    }
+
     const double inv_out_sr = 1.0 / static_cast<double>(out_sr);
+    const float inv_out_sr_f = static_cast<float>(inv_out_sr);
+    const bool has_cc1 = (cc1_blocks != nullptr && num_blocks > 0);
+    const bool has_cc11 = (cc11_blocks != nullptr && num_blocks > 0);
 
     for (int32_t ei = 0; ei < num_events; ++ei) {
         const VoiceEvent& ev = events[ei];
         if (ev.start_frame >= total_frames || ev.start_frame < 0) continue;
         float vel_norm = clampf(static_cast<float>(ev.velocity) / 127.0f, 0.01f, 1.0f);
+        float softness = (1.0f - vel_norm) * (1.0f - vel_norm);
+
+        // Deterministic per-note micro-variation shared across velocity/rank layers of the same voice
+        uint32_t vseed = hash_u32(
+            static_cast<uint32_t>(ei) * 73856093u
+            ^ static_cast<uint32_t>(ev.start_frame) * 19349663u
+            ^ static_cast<uint32_t>(ev.midi_note + 17) * 83492791u
+            ^ static_cast<uint32_t>(ev.rr_index + 3) * 2654435761u
+        );
+        float u_atk   = hash_signed(vseed ^ 0x11u);
+        float u_flt   = hash_signed(vseed ^ 0x22u);
+        float u_gain  = hash_signed(vseed ^ 0x33u);
+        float u_pitch = hash_signed(vseed ^ 0x44u);
+        float u_off   = hash_unit(vseed ^ 0x55u);
+        float u_scoop = hash_signed(vseed ^ 0x66u);
+
+        bool is_multi_desk = (ev.desk_gain < 0.95f);
 
         for (int32_t ri = 0; ri < num_regions; ++ri) {
             const RegionDesc& reg = regions[ri];
             if (ev.midi_note < reg.lokey || ev.midi_note > reg.hikey) continue;
             if (ev.velocity < reg.lovel || ev.velocity > reg.hivel) continue;
             if (reg.seq_len > 1 && reg.seq_pos > 0) {
-                if ((ev.rr_index % reg.seq_len) + 1 != reg.seq_pos) continue;
+                int32_t rr_mod = ev.rr_index % reg.seq_len;
+                if (rr_mod < 0) rr_mod += reg.seq_len;
+                if (rr_mod + 1 != reg.seq_pos) continue;
             }
             if (reg.sample_idx < 0 || reg.sample_idx >= num_samples) continue;
             const SampleBuf& sb = samples[reg.sample_idx];
-            if (sb.num_frames < 16 || sb.data == nullptr) continue;
+            if (sb.num_frames < 16 || sb.data == nullptr || sb.sample_rate <= 0) continue;
 
             float vel_xf = calc_xf(static_cast<float>(ev.velocity),
                                    reg.xfin_lovel, reg.xfin_hivel,
                                    reg.xfout_lovel, reg.xfout_hivel);
             if (vel_xf <= 1e-5f) continue;
-
-            double semitones = static_cast<double>(ev.midi_note - reg.pitch_keycenter)
-                             + static_cast<double>(reg.transpose)
-                             + static_cast<double>(reg.tune_cents + ev.desk_detune_cents) / 100.0;
-            double base_ratio = std::pow(2.0, semitones / 12.0) * (static_cast<double>(sb.sample_rate) * inv_out_sr);
-
-            float atk_s = std::max(0.002f, reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm);
-            float hold_s = std::max(0.0f, reg.ampeg_hold);
-            float dec_s = std::max(0.005f, reg.ampeg_decay);
-            float sus_lvl = clampf(reg.ampeg_sustain, 0.0f, 1.0f);
-            float rel_s = std::max(0.02f, reg.ampeg_release);
-
-            int32_t atk_frames = std::max(1, static_cast<int32_t>(atk_s * out_sr));
-            int32_t hold_frames = static_cast<int32_t>(hold_s * out_sr);
-            int32_t dec_frames = std::max(1, static_cast<int32_t>(dec_s * out_sr));
-            int32_t rel_frames = std::max(1, static_cast<int32_t>(rel_s * out_sr));
-
-            float veltrack_frac = clampf(reg.amp_veltrack / 100.0f, 0.0f, 1.0f);
-            float vel_amp = (1.0f - veltrack_frac) + veltrack_frac * (vel_norm * vel_norm);
-            float base_gain = std::pow(10.0f, reg.volume_db / 20.0f) * vel_amp * vel_xf * ev.desk_gain;
-
-            // Width-preserving concert stage balance panning
-            float total_pan = clampf(reg.pan + ev.desk_pan, -1.0f, 1.0f);
-            float pan_L = (total_pan <= 0.0f) ? 1.0f : (1.0f - 0.62f * total_pan);
-            float pan_R = (total_pan >= 0.0f) ? 1.0f : (1.0f + 0.62f * total_pan);
-            float pan_norm = 1.0f / std::sqrt(0.5f * (pan_L * pan_L + pan_R * pan_R));
-            pan_L *= pan_norm;
-            pan_R *= pan_norm;
 
             // Loop configuration
             int32_t l_start = -1;
@@ -215,16 +239,91 @@ void render_sfz_track(
             }
             const int32_t xfade_len = do_loop ? std::min(3072, (l_end - l_start) / 4) : 0;
 
-            bool use_filter = (reg.cutoff_hz > 10.0f);
+            bool one_shot = (reg.loop_mode == 1);
+            bool is_sustained = (!one_shot) && (do_loop || reg.ampeg_sustain > 0.35f);
+
+            // Subtle per-note intonation micro-variation (avoid detuning zero-detune unpitched drums)
+            float micro_pitch_cents = 0.0f;
+            if (!one_shot || std::fabs(ev.desk_detune_cents) > 1e-4f) {
+                micro_pitch_cents = (is_sustained ? 1.15f : 0.75f) * u_pitch;
+            }
+            double semitones = static_cast<double>(ev.midi_note - reg.pitch_keycenter)
+                             + static_cast<double>(reg.transpose)
+                             + static_cast<double>(reg.tune_cents + ev.desk_detune_cents + micro_pitch_cents) / 100.0;
+            double base_ratio = std::pow(2.0, semitones / 12.0) * (static_cast<double>(sb.sample_rate) * inv_out_sr);
+            if (!std::isfinite(base_ratio) || base_ratio <= 1e-4 || base_ratio > 32.0) continue;
+
+            // Safe multi-desk sample-start decorrelation on sustained patches to prevent comb/phase cancellation
+            int32_t base_offset = std::max(0, std::min(sb.num_frames - 2, reg.offset));
+            int32_t desk_off = 0;
+            if (is_sustained && is_multi_desk) {
+                int32_t safe_end = do_loop
+                    ? std::max(base_offset, l_end - xfade_len - 2048)
+                    : std::max(base_offset, sb.num_frames - 8192);
+                int32_t avail = safe_end - base_offset;
+                if (avail > 4096) {
+                    float max_off_sec = do_loop ? 0.055f : 0.012f;
+                    int32_t desk_slot = ev.rr_index % 3;
+                    if (desk_slot < 0) desk_slot += 3;
+                    float frac_off = (desk_slot == 0) ? (0.08f * u_off) : (0.22f + 0.78f * u_off);
+                    int32_t desired = static_cast<int32_t>(frac_off * max_off_sec * static_cast<float>(sb.sample_rate));
+                    desk_off = std::max(0, std::min(desired, avail / 4));
+                }
+            }
+            double pos = static_cast<double>(std::min(sb.num_frames - 2, base_offset + desk_off));
+
+            // Velocity-coupled attack softening + deterministic micro-variation (soft notes bloom slower than ff)
+            float raw_atk = std::max(0.002f, reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm);
+            float atk_s = is_sustained
+                ? std::max(0.004f, (raw_atk + softness * 0.042f) * (1.0f + 0.14f * u_atk))
+                : std::max(0.002f, (raw_atk + softness * 0.009f) * (1.0f + 0.10f * u_atk));
+            if (desk_off > 64) {
+                // Guarantee smooth click-free fade-in whenever desk sample-start is offset into waveform
+                atk_s = std::max(atk_s, 0.014f);
+            }
+            float hold_s = std::max(0.0f, reg.ampeg_hold);
+            float dec_s = std::max(0.005f, reg.ampeg_decay);
+            float sus_lvl = clampf(reg.ampeg_sustain, 0.0f, 1.0f);
+            float rel_s = std::max(0.02f, reg.ampeg_release);
+
+            int32_t atk_frames = std::max(1, static_cast<int32_t>(atk_s * out_sr));
+            int32_t hold_frames = std::max(0, static_cast<int32_t>(hold_s * out_sr));
+            int32_t dec_frames = std::max(1, static_cast<int32_t>(dec_s * out_sr));
+            int32_t rel_frames = std::max(1, static_cast<int32_t>(rel_s * out_sr));
+            float atk_curve_blend = is_sustained
+                ? clampf(0.25f + 0.75f * softness, 0.0f, 1.0f)
+                : clampf(0.65f * softness, 0.0f, 0.85f);
+
+            float veltrack_frac = clampf(reg.amp_veltrack / 100.0f, 0.0f, 1.0f);
+            float vel_amp = (1.0f - veltrack_frac) + veltrack_frac * (vel_norm * vel_norm);
+            // Subtle +/-3.5% (~0.3 dB) per-note touch variance eliminating robotic identical hits
+            float touch_var = 1.0f + 0.035f * u_gain;
+            float base_gain = std::pow(10.0f, reg.volume_db / 20.0f) * vel_amp * vel_xf * ev.desk_gain * touch_var;
+            if (!std::isfinite(base_gain) || base_gain <= 1e-8f) continue;
+
+            // Width-preserving concert stage balance panning
+            float total_pan = clampf(reg.pan + ev.desk_pan, -1.0f, 1.0f);
+            float pan_L = (total_pan <= 0.0f) ? 1.0f : (1.0f - 0.62f * total_pan);
+            float pan_R = (total_pan >= 0.0f) ? 1.0f : (1.0f + 0.62f * total_pan);
+            float pan_norm = 1.0f / std::sqrt(0.5f * (pan_L * pan_L + pan_R * pan_R));
+            pan_L *= pan_norm;
+            pan_R *= pan_norm;
+
+            // Acoustic tone & anti-machine-gun brightness variation (active on both SFZ-filtered and raw patches)
+            bool has_sfz_filter = (reg.cutoff_hz > 10.0f);
             float lp1L = 0.0f, lp1R = 0.0f, lp2L = 0.0f, lp2R = 0.0f;
             float keytrack_mult = 1.0f;
-            if (use_filter && reg.fil_keytrack != 0.0f) {
+            if (has_sfz_filter && reg.fil_keytrack != 0.0f) {
                 double kt_semi = static_cast<double>(ev.midi_note - reg.fil_keycenter) * (reg.fil_keytrack / 100.0);
-                keytrack_mult = static_cast<float>(std::pow(2.0, kt_semi / 12.0));
+                keytrack_mult = clampf(static_cast<float>(std::pow(2.0, kt_semi / 12.0)), 0.125f, 8.0f);
             }
+            float note_bright_var = 1.0f + (has_sfz_filter ? 0.09f : 0.11f) * u_flt;
+            float trans_tilt = (vel_norm - 0.62f) * (is_sustained ? 0.34f : 0.24f);
+            // Subtle bow/breath initial pitch settling on expressive vibrato voices
+            double onset_scoop_cents = (is_sustained && ev.vib_depth_cents >= 8.0f)
+                ? (static_cast<double>(u_scoop) * 2.0)
+                : 0.0;
 
-            double pos = static_cast<double>(std::max(0, std::min(sb.num_frames - 2, reg.offset)));
-            bool one_shot = (reg.loop_mode == 1);
             int32_t rel_frame = one_shot ? total_frames : std::max(ev.start_frame + 1, ev.release_frame);
             bool in_release = false;
             int32_t rel_age = 0;
@@ -232,6 +331,14 @@ void render_sfz_track(
             float rel_start_env = 1.0f;
 
             int32_t max_end = one_shot ? total_frames : std::min(total_frames, rel_frame + rel_frames + 64);
+
+            int32_t last_blk = -1;
+            float cc1_norm = 0.75f;
+            float cc11_norm = 0.90f;
+            float cc1_xf = 1.0f;
+            float cc1_gain = 1.0f;
+            float expr_gain = 1.0f;
+            float lp_a = 1.0f;
 
             for (int32_t f = ev.start_frame; f < max_end; ++f) {
                 int32_t age = f - ev.start_frame;
@@ -245,7 +352,9 @@ void render_sfz_track(
                 if (!in_release) {
                     if (age < atk_frames) {
                         float t = static_cast<float>(age) / static_cast<float>(atk_frames);
-                        env = t * (2.0f - t);
+                        float convex = t * (2.0f - t);
+                        float s_curve = t * t * (3.0f - 2.0f * t);
+                        env = convex * (1.0f - atk_curve_blend) + s_curve * atk_curve_blend;
                     } else if (age < atk_frames + hold_frames) {
                         env = 1.0f;
                     } else if (sus_lvl < 0.999f) {
@@ -262,35 +371,40 @@ void render_sfz_track(
                     if (env < 1e-5f) break;
                 }
 
-                int32_t blk = std::min(num_blocks - 1, f >> 6);
-                float cc1_val = cc1_blocks[blk];
-                float cc11_val = cc11_blocks[blk];
-                float cc1_norm = clampf(cc1_val / 127.0f, 0.0f, 1.0f);
-                float cc11_norm = clampf(cc11_val / 127.0f, 0.0f, 1.0f);
+                int32_t blk = has_cc1 ? std::max(0, std::min(num_blocks - 1, f >> 6)) : 0;
+                if (blk != last_blk) {
+                    last_blk = blk;
+                    float cc1_val = has_cc1 ? cc1_blocks[blk] : 96.0f;
+                    float cc11_val = has_cc11 ? cc11_blocks[blk] : 116.0f;
+                    cc1_norm = clampf(cc1_val / 127.0f, 0.0f, 1.0f);
+                    cc11_norm = clampf(cc11_val / 127.0f, 0.0f, 1.0f);
+                    cc1_xf = calc_xf(cc1_val, reg.xfin_locc1, reg.xfin_hicc1, reg.xfout_locc1, reg.xfout_hicc1);
+                    cc1_gain = (reg.gain_cc1_db != 0.0f)
+                               ? std::pow(10.0f, (reg.gain_cc1_db * cc1_norm) / 20.0f)
+                               : 1.0f;
+                    expr_gain = 0.15f + 0.85f * std::pow(cc11_norm, 1.25f);
+                }
 
-                float cc1_xf = calc_xf(cc1_val, reg.xfin_locc1, reg.xfin_hicc1, reg.xfout_locc1, reg.xfout_hicc1);
-                float cc1_gain = (reg.gain_cc1_db != 0.0f)
-                                 ? std::pow(10.0f, (reg.gain_cc1_db * cc1_norm) / 20.0f)
-                                 : 1.0f;
-                float expr_gain = 0.15f + 0.85f * std::pow(cc11_norm, 1.25f);
                 float total_gain = base_gain * env * cc1_xf * cc1_gain * expr_gain;
 
                 double cur_ratio = base_ratio;
-                if (ev.vib_depth_cents > 0.01f) {
-                    double t_sec = static_cast<double>(age) * inv_out_sr;
-                    if (t_sec > ev.vib_delay_sec) {
-                        double ramp = std::min(1.0, (t_sec - ev.vib_delay_sec) / 0.45);
-                        double vib_c = ev.vib_depth_cents * ramp * (0.65 + 0.35 * cc1_norm)
-                                     * std::sin(2.0 * PI * ev.vib_rate_hz * t_sec + ev.vib_phase0);
-                        cur_ratio *= std::pow(2.0, vib_c / 1200.0);
-                    }
+                double t_sec = static_cast<double>(age) * inv_out_sr;
+                if (onset_scoop_cents != 0.0 && t_sec < 0.16) {
+                    double scoop_c = onset_scoop_cents * std::exp(-t_sec * 28.0);
+                    cur_ratio *= std::pow(2.0, scoop_c / 1200.0);
+                }
+                if (ev.vib_depth_cents > 0.01f && t_sec > ev.vib_delay_sec) {
+                    double ramp = std::min(1.0, (t_sec - ev.vib_delay_sec) / 0.45);
+                    double vib_c = ev.vib_depth_cents * ramp * (0.65 + 0.35 * cc1_norm)
+                                 * std::sin(2.0 * PI * ev.vib_rate_hz * t_sec + ev.vib_phase0);
+                    cur_ratio *= std::pow(2.0, vib_c / 1200.0);
                 }
 
                 if (do_loop && pos >= static_cast<double>(l_end)) {
                     double loop_len = static_cast<double>(l_end - l_start);
                     pos = static_cast<double>(l_start) + std::fmod(pos - static_cast<double>(l_start), loop_len);
                 }
-                if (pos >= static_cast<double>(sb.num_frames - 2)) {
+                if (pos >= static_cast<double>(sb.num_frames - 2) || pos < 0.0) {
                     break;
                 }
 
@@ -307,30 +421,50 @@ void render_sfz_track(
                     sample_cubic(sb.data, sb.num_frames, pos_in, iL, iR);
                     sL = sL * w_out + iL * w_in;
                     sR = sR * w_out + iR * w_in;
+                } else if (!do_loop && pos > static_cast<double>(sb.num_frames - 130)) {
+                    // Graceful 128-frame natural sample-end taper to eliminate any end-of-buffer click
+                    float rem = static_cast<float>(static_cast<double>(sb.num_frames - 2) - pos) * (1.0f / 128.0f);
+                    float end_fade = clampf(rem, 0.0f, 1.0f);
+                    sL *= end_fade;
+                    sR *= end_fade;
                 }
 
                 pos += cur_ratio;
 
-                if (use_filter) {
-                    float fc = (reg.cutoff_hz + reg.cutoff_cc1_hz * cc1_norm + reg.fil_veltrack_hz * vel_norm) * keytrack_mult;
-                    fc *= (0.72f + 0.28f * cc11_norm);
-                    fc = clampf(fc, 380.0f, 20500.0f);
-                    float a = 1.0f - std::exp(-2.0f * static_cast<float>(PI) * fc * static_cast<float>(inv_out_sr));
-                    lp1L += a * (sL - lp1L);
-                    lp1R += a * (sR - lp1R);
-                    if (reg.fil_poles >= 2) {
-                        lp2L += a * (lp1L - lp2L);
-                        lp2R += a * (lp1R - lp2R);
-                        sL = lp2L;
-                        sR = lp2R;
+                // Update dynamic brightness filter every 8 samples (~0.167 ms) for bow/breath transient realism
+                if ((age & 7) == 0) {
+                    float trans_env = (age < 12000) ? std::exp(-static_cast<float>(age) * inv_out_sr_f * 22.0f) : 0.0f;
+                    float trans_bright = 1.0f + trans_env * trans_tilt;
+                    float fc;
+                    if (has_sfz_filter) {
+                        fc = (reg.cutoff_hz + reg.cutoff_cc1_hz * cc1_norm + reg.fil_veltrack_hz * vel_norm) * keytrack_mult;
+                        fc *= (0.72f + 0.28f * cc11_norm) * note_bright_var * trans_bright;
+                        fc = clampf(fc, 380.0f, 20500.0f);
                     } else {
-                        sL = lp1L;
-                        sR = lp1R;
+                        fc = (5600.0f + 13200.0f * vel_norm) * (0.84f + 0.16f * cc11_norm) * note_bright_var * trans_bright;
+                        fc = clampf(fc, 1200.0f, 20500.0f);
                     }
+                    lp_a = 1.0f - std::exp(-2.0f * static_cast<float>(PI) * fc * inv_out_sr_f);
                 }
 
-                out_stereo[f * 2]     += sL * total_gain * pan_L;
-                out_stereo[f * 2 + 1] += sR * total_gain * pan_R;
+                lp1L = flush_denormal(lp1L + lp_a * (sL - lp1L));
+                lp1R = flush_denormal(lp1R + lp_a * (sR - lp1R));
+                if (has_sfz_filter && reg.fil_poles >= 2) {
+                    lp2L = flush_denormal(lp2L + lp_a * (lp1L - lp2L));
+                    lp2R = flush_denormal(lp2R + lp_a * (lp1R - lp2R));
+                    sL = lp2L;
+                    sR = lp2R;
+                } else {
+                    sL = lp1L;
+                    sR = lp1R;
+                }
+
+                float oL = sL * total_gain * pan_L;
+                float oR = sR * total_gain * pan_R;
+                if (std::isfinite(oL) && std::isfinite(oR)) {
+                    out_stereo[f * 2]     += oL;
+                    out_stereo[f * 2 + 1] += oR;
+                }
             }
         }
     }

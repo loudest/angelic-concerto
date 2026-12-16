@@ -7,19 +7,94 @@ import shutil
 import socket
 import subprocess
 import time
+from typing import Dict
 
 DEFAULT_SOUNDCRAFT_BIN = "/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft"
 DEFAULT_SOUNDCRAFT_APP = "/Applications/Artcraft/SoundCraft.app"
 
+# Complementary per-bus 7-band EQ spectral pockets so every orchestral family sits in a
+# non-colliding frequency lane while preserving silky upper-air shimmer (8-16 kHz).
+DEFAULT_BUS_EQ_PRESETS: Dict[str, Dict[str, float]] = {
+    "Solo Piano Bus": {
+        "hpf_on": 1.0, "hpf_freq": 45.0, "hpf_slope": 2.0,
+        "low_shelf_freq": 100.0, "low_shelf_gain": 0.5, "low_shelf_q": 0.707,
+        "low_mid_freq": 260.0, "low_mid_gain": -2.0, "low_mid_q": 1.2,
+        "high_mid_freq": 2800.0, "high_mid_gain": 1.4, "high_mid_q": 1.1,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 1.2, "high_shelf_q": 0.707,
+    },
+    "Mana Magic Bus": {
+        "hpf_on": 1.0, "hpf_freq": 110.0, "hpf_slope": 2.0,
+        "low_mid_freq": 350.0, "low_mid_gain": -2.0, "low_mid_q": 1.1,
+        "mid_freq": 1600.0, "mid_gain": -1.0, "mid_q": 1.2,
+        "high_mid_freq": 3800.0, "high_mid_gain": 1.4, "high_mid_q": 1.2,
+        "high_shelf_freq": 10500.0, "high_shelf_gain": 1.4, "high_shelf_q": 0.707,
+    },
+    "High Strings Bus": {
+        "hpf_on": 1.0, "hpf_freq": 165.0, "hpf_slope": 1.0,
+        "low_mid_freq": 320.0, "low_mid_gain": -1.2, "low_mid_q": 1.1,
+        "high_mid_freq": 2400.0, "high_mid_gain": -1.2, "high_mid_q": 1.3,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 2.0, "high_shelf_q": 0.707,
+    },
+    "Low Strings Bus": {
+        "hpf_on": 1.0, "hpf_freq": 30.0, "hpf_slope": 2.0,
+        "low_shelf_freq": 75.0, "low_shelf_gain": 1.2, "low_shelf_q": 0.707,
+        "low_mid_freq": 240.0, "low_mid_gain": -2.2, "low_mid_q": 1.2,
+        "high_mid_freq": 3500.0, "high_mid_gain": -1.8, "high_mid_q": 0.9,
+        "lpf_on": 1.0, "lpf_freq": 7800.0, "lpf_slope": 1.0,
+    },
+    "Woodwinds Bus": {
+        "hpf_on": 1.0, "hpf_freq": 130.0, "hpf_slope": 1.0,
+        "low_mid_freq": 310.0, "low_mid_gain": -1.5, "low_mid_q": 1.1,
+        "mid_freq": 1400.0, "mid_gain": 1.2, "mid_q": 1.2,
+        "high_mid_freq": 3400.0, "high_mid_gain": -0.6, "high_mid_q": 1.1,
+        "high_shelf_freq": 9500.0, "high_shelf_gain": 0.8, "high_shelf_q": 0.707,
+    },
+    "Grand Brass Bus": {
+        "hpf_on": 1.0, "hpf_freq": 55.0, "hpf_slope": 1.0,
+        "low_mid_freq": 250.0, "low_mid_gain": -2.2, "low_mid_q": 1.2,
+        "mid_freq": 1100.0, "mid_gain": 1.2, "mid_q": 1.1,
+        "high_shelf_freq": 8500.0, "high_shelf_gain": -1.5, "high_shelf_q": 0.707,
+        "lpf_on": 1.0, "lpf_freq": 11500.0, "lpf_slope": 1.0,
+    },
+    "Organ Choir Bus": {
+        "hpf_on": 1.0, "hpf_freq": 42.0, "hpf_slope": 2.0,
+        "low_mid_freq": 280.0, "low_mid_gain": -2.8, "low_mid_q": 0.9,
+        "mid_freq": 1600.0, "mid_gain": -1.2, "mid_q": 1.1,
+        "high_mid_freq": 4200.0, "high_mid_gain": 1.6, "high_mid_q": 1.0,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 1.4, "high_shelf_q": 0.707,
+    },
+    "Percussion Bus": {
+        "hpf_on": 1.0, "hpf_freq": 28.0, "hpf_slope": 2.0,
+        "low_shelf_freq": 68.0, "low_shelf_gain": 1.2, "low_shelf_q": 0.707,
+        "low_mid_freq": 250.0, "low_mid_gain": -2.4, "low_mid_q": 1.3,
+        "high_mid_freq": 3800.0, "high_mid_gain": 1.2, "high_mid_q": 1.1,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 1.2, "high_shelf_q": 0.707,
+    },
+    # Fallback pockets for alternate presets (e.g. Aeterna Fantasia FF200)
+    "Crystal Keys Organ Bus": {
+        "hpf_on": 1.0, "hpf_freq": 42.0, "hpf_slope": 2.0,
+        "low_mid_freq": 265.0, "low_mid_gain": -2.2, "low_mid_q": 1.1,
+        "high_mid_freq": 3200.0, "high_mid_gain": 1.2, "high_mid_q": 1.1,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 1.2, "high_shelf_q": 0.707,
+    },
+    "Opera Choir Bus": {
+        "hpf_on": 1.0, "hpf_freq": 110.0, "hpf_slope": 2.0,
+        "low_mid_freq": 290.0, "low_mid_gain": -2.4, "low_mid_q": 1.0,
+        "mid_freq": 1600.0, "mid_gain": -1.2, "mid_q": 1.1,
+        "high_mid_freq": 4200.0, "high_mid_gain": 1.6, "high_mid_q": 1.0,
+        "high_shelf_freq": 10000.0, "high_shelf_gain": 1.4, "high_shelf_q": 0.707,
+    },
+}
+
 DEFAULT_BUS_CONFIGS = [
-    {"name": "Solo Piano Bus",  "label": "Concert Grand Piano Bus",     "color": [118, 186, 248], "fader_db": -1.0, "saturate": True,  "subharmonic": False},
-    {"name": "Mana Magic Bus",  "label": "Mana Magic Ensemble Bus",     "color": [86, 208, 168],  "fader_db": -2.4, "saturate": False, "subharmonic": False},
-    {"name": "High Strings Bus","label": "High Strings Bus",            "color": [212, 162, 52],  "fader_db": -3.2, "saturate": False, "subharmonic": False},
-    {"name": "Low Strings Bus", "label": "Low Strings Bus",             "color": [174, 104, 38],  "fader_db": -3.6, "saturate": False, "subharmonic": True},
-    {"name": "Woodwinds Bus",   "label": "Woodwinds Bus",               "color": [58, 168, 138],  "fader_db": -3.4, "saturate": False, "subharmonic": False},
-    {"name": "Grand Brass Bus", "label": "Grand Brass Bus",             "color": [214, 148, 36],  "fader_db": -3.0, "saturate": True,  "subharmonic": False},
-    {"name": "Organ Choir Bus", "label": "Organ & 80-Voice Choir Bus",  "color": [176, 92, 216],  "fader_db": -3.0, "saturate": False, "subharmonic": False},
-    {"name": "Percussion Bus",  "label": "Percussion Bus",              "color": [176, 48, 58],   "fader_db": -2.4, "saturate": True,  "subharmonic": True},
+    {"name": "Solo Piano Bus",  "label": "Concert Grand Piano Bus",     "color": [118, 186, 248], "fader_db":  1.2, "saturate": True,  "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Solo Piano Bus"])},
+    {"name": "Mana Magic Bus",  "label": "Mana Magic Ensemble Bus",     "color": [86, 208, 168],  "fader_db": -0.6, "saturate": False, "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Mana Magic Bus"])},
+    {"name": "High Strings Bus","label": "High Strings Bus",            "color": [212, 162, 52],  "fader_db": -0.8, "saturate": False, "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["High Strings Bus"])},
+    {"name": "Low Strings Bus", "label": "Low Strings Bus",             "color": [174, 104, 38],  "fader_db": -1.4, "saturate": False, "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Low Strings Bus"])},
+    {"name": "Woodwinds Bus",   "label": "Woodwinds Bus",               "color": [58, 168, 138],  "fader_db": -1.0, "saturate": False, "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Woodwinds Bus"])},
+    {"name": "Grand Brass Bus", "label": "Grand Brass Bus",             "color": [214, 148, 36],  "fader_db": -1.0, "saturate": True,  "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Grand Brass Bus"])},
+    {"name": "Organ Choir Bus", "label": "Organ & 80-Voice Choir Bus",  "color": [176, 92, 216],  "fader_db": -1.4, "saturate": False, "subharmonic": False, "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Organ Choir Bus"])},
+    {"name": "Percussion Bus",  "label": "Percussion Bus",              "color": [176, 48, 58],   "fader_db": -0.4, "saturate": True,  "subharmonic": True,  "eq_params": dict(DEFAULT_BUS_EQ_PRESETS["Percussion Bus"])},
 ]
 
 
@@ -210,62 +285,77 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
                 sc.cmd("mix.insert", {"track": tid, "slot": "a", "plugin": "eq_7band", "params": tcfg["eq_params"]})
             if tcfg.get("use_compressor"):
                 sc.cmd("mix.insert", {"track": tid, "slot": "b", "plugin": "compressor", "params": {
-                    "threshold": -18.5, "ratio": 2.0, "attack": 22.0, "release": 150.0, "makeup": 1.0,
+                    "threshold": -18.5, "ratio": 1.9, "attack": 24.0, "release": 155.0,
+                    "knee": 6.0, "sc_hpf_on": 1.0, "sc_hpf_freq": 90.0, "makeup": 0.8,
                 }})
             sc.cmd("mix.send", {"track": tid, "slot": "a", "bus": "Suntory Grand Hall Bus", "level_db": float(tcfg.get("hall_send_db", -7.5))})
             if tcfg.get("echo_send_db") is not None:
                 sc.cmd("mix.send", {"track": tid, "slot": "b", "bus": "Mana Crystal Echo Bus", "level_db": float(tcfg["echo_send_db"])})
             sc.cmd("mix.volume", {"tracks": [tid], "db": float(tcfg.get("fader_db", 0.0))})
 
-        # Bus glue + subharmonic cinema weight
+        # Complementary bus spectral-pocket EQ + transparent bus glue + subtle cinema weight
         for _, (btid, bcfg) in bus_tids.items():
-            sc.cmd("mix.insert", {"track": btid, "slot": "a", "plugin": "compressor", "params": {
-                "threshold": -16.0, "ratio": 1.9, "attack": 26.0, "release": 155.0, "makeup": 0.5,
+            bus_eq = bcfg.get("eq_params")
+            if bus_eq is None:
+                bus_eq = DEFAULT_BUS_EQ_PRESETS.get(bcfg["name"])
+            if bus_eq:
+                sc.cmd("mix.insert", {"track": btid, "slot": "a", "plugin": "eq_7band", "params": bus_eq})
+            sc.cmd("mix.insert", {"track": btid, "slot": "b", "plugin": "compressor", "params": {
+                "threshold": -15.5, "ratio": 1.7, "attack": 32.0, "release": 165.0,
+                "knee": 6.0, "sc_hpf_on": 1.0, "sc_hpf_freq": 95.0, "makeup": 0.3,
             }})
             if bcfg.get("saturate"):
-                sc.cmd("mix.insert", {"track": btid, "slot": "b", "plugin": "saturator", "params": {
-                    "drive": 0.9, "tone": 16000.0, "mix": 10.0, "output": -0.2,
+                sc.cmd("mix.insert", {"track": btid, "slot": "c", "plugin": "saturator", "params": {
+                    "drive": 0.75, "tone": 16000.0, "mix": 8.0, "output": -0.2,
                 }})
             if bcfg.get("subharmonic"):
-                sc.cmd("mix.insert", {"track": btid, "slot": "c", "plugin": "subharmonic", "params": {"mix": 20.0}})
+                sc.cmd("mix.insert", {"track": btid, "slot": "d", "plugin": "subharmonic", "params": {"mix": 10.0}})
             sc.cmd("mix.volume", {"tracks": [btid], "db": float(bcfg.get("fader_db", -3.0))})
 
-        # Concert Hall Reverb & Crystal Echo Auxes
+        # Unified Transparent Suntory Grand Hall Reverb & Mana Crystal Echo Auxes
         sc.cmd("mix.insert", {"track": t_rv, "slot": "a", "plugin": "plate_reverb", "params": {
-            "mix": 100.0, "pre_delay": 34.0, "decay": 3.0, "size": 95.0,
-            "damping": 7600.0, "diffusion": 92.0, "width": 100.0, "low_cut": 200.0,
+            "mix": 100.0, "pre_delay": 38.0, "decay": 2.55, "size": 92.0,
+            "damping": 6800.0, "diffusion": 88.0, "width": 84.0, "low_cut": 240.0,
         }})
-        sc.cmd("mix.volume", {"tracks": [t_rv], "db": -5.2})
+        sc.cmd("mix.insert", {"track": t_rv, "slot": "b", "plugin": "eq_7band", "params": {
+            "hpf_on": 1.0, "hpf_freq": 250.0, "hpf_slope": 2.0,
+            "low_mid_freq": 360.0, "low_mid_gain": -2.0, "low_mid_q": 1.0,
+            "lpf_on": 1.0, "lpf_freq": 7800.0, "lpf_slope": 1.0,
+        }})
+        sc.cmd("mix.volume", {"tracks": [t_rv], "db": -6.2})
 
         sc.cmd("mix.insert", {"track": t_dl, "slot": "a", "plugin": "mod_delay", "params": {
-            "time": 375.0, "feedback": 22.0, "mix": 100.0, "mod_rate": 0.28, "mod_depth": 8.0, "lpf": 6400.0,
+            "time": 375.0, "feedback": 16.0, "mix": 100.0, "mod_rate": 0.24, "mod_depth": 6.5, "lpf": 5800.0,
         }})
         sc.cmd("mix.insert", {"track": t_dl, "slot": "b", "plugin": "eq_7band", "params": {
-            "hpf_on": 1.0, "hpf_freq": 360.0, "hpf_slope": 2.0,
+            "hpf_on": 1.0, "hpf_freq": 460.0, "hpf_slope": 2.0,
+            "low_mid_freq": 620.0, "low_mid_gain": -1.4, "low_mid_q": 1.0,
+            "lpf_on": 1.0, "lpf_freq": 6800.0, "lpf_slope": 1.0,
         }})
-        sc.cmd("mix.volume", {"tracks": [t_dl], "db": -8.5})
+        sc.cmd("mix.volume", {"tracks": [t_dl], "db": -9.8})
 
-        # 5-Stage True-Peak-Safe Symphonic Cinema Mastering Chain
+        # 5-Stage Transparent True-Peak-Safe Symphonic Cinema Mastering Chain
+        # Preserves orchestral crest >= 13.5 dB, target -13.5..-12.5 LUFS, true peak <= -1.4 dBTP.
         sc.cmd("mix.insert", {"track": t_mast, "slot": "a", "plugin": "eq_7band", "params": {
             "hpf_on": 1.0, "hpf_freq": 26.0, "hpf_slope": 3.0,
-            "low_shelf_freq": 68.0, "low_shelf_gain": 2.5,
-            "low_mid_freq": 270.0, "low_mid_gain": -1.5, "low_mid_q": 1.0,
-            "high_mid_freq": 3500.0, "high_mid_gain": 0.8, "high_mid_q": 0.9,
-            "high_shelf_freq": 10000.0, "high_shelf_gain": 2.5,
+            "low_shelf_freq": 68.0, "low_shelf_gain": 1.8,
+            "low_mid_freq": 265.0, "low_mid_gain": -1.6, "low_mid_q": 1.0,
+            "high_mid_freq": 3500.0, "high_mid_gain": 0.6, "high_mid_q": 0.9,
+            "high_shelf_freq": 10500.0, "high_shelf_gain": 2.2,
         }})
         sc.cmd("mix.insert", {"track": t_mast, "slot": "b", "plugin": "compressor", "params": {
-            "threshold": -14.0, "ratio": 1.9, "attack": 30.0, "release": 150.0,
-            "knee": 6.0, "sc_hpf_on": 1.0, "sc_hpf_freq": 100.0, "makeup": 1.0,
+            "threshold": -14.5, "ratio": 1.65, "attack": 35.0, "release": 165.0,
+            "knee": 6.0, "sc_hpf_on": 1.0, "sc_hpf_freq": 110.0, "makeup": 1.1,
         }})
         sc.cmd("mix.insert", {"track": t_mast, "slot": "c", "plugin": "saturator", "params": {
-            "drive": 1.0, "tone": 16000.0, "mix": 12.0, "output": -0.2,
+            "drive": 0.8, "tone": 16000.0, "mix": 9.0, "output": -0.2,
         }})
         sc.cmd("mix.insert", {"track": t_mast, "slot": "d", "plugin": "compressor", "params": {
-            "threshold": -3.5, "ratio": 20.0, "attack": 0.4, "release": 85.0,
+            "threshold": -3.0, "ratio": 20.0, "attack": 0.4, "release": 90.0,
             "knee": 3.5, "limiter": 1.0, "lookahead": 4.0, "makeup": 0.0,
         }})
         sc.cmd("mix.insert", {"track": t_mast, "slot": "e", "plugin": "maximizer", "params": {
-            "threshold": -0.5, "ceiling": -1.7, "release": 95.0,
+            "threshold": -1.8, "ceiling": -1.6, "release": 105.0,
         }})
         sc.cmd("mix.volume", {"tracks": [t_mast], "db": 0.0})
 
