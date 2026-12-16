@@ -1,4 +1,4 @@
-.PHONY: build-engine setup-samples install test demo-score clean
+.PHONY: build-engine setup-samples install test demo-score demo-ff200 demo-agent clean
 
 PYTHON ?= python3
 
@@ -16,6 +16,12 @@ test: build-engine
 
 demo-score:
 	PYTHONPATH=src $(PYTHON) -m angelic_concerto.cli compose --preset chronicles_of_the_mana_tree --out output/chronicles_score.json
+
+demo-ff200:
+	PYTHONPATH=src $(PYTHON) -m angelic_concerto.cli compose --preset aeterna_fantasia_ff200 --out output/aeterna_fantasia_score.json
+
+demo-agent:
+	PYTHONPATH=src $(PYTHON) -m angelic_concerto.cli agent "5-minute nostalgic Chrono Trigger snow village symphony" --provider local --plan-only --out-dir output/maestro_demo
 
 clean:
 	rm -rf engine/*.dylib engine/*.so src/angelic_concerto/_native/*.dylib src/angelic_concerto/_native/*.so output/ build/ dist/ *.egg-info

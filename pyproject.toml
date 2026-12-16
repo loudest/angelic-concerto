@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "angelic-concerto"
-version = "0.1.0"
-description = "An autonomous AI orchestration harness and compositional skill suite for generating realistic concert grand masterpieces."
+version = "0.2.0"
+description = "An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
@@ -20,6 +20,7 @@ keywords = [
     "soundcraft",
     "dsp",
     "agent-skills",
+    "ai-agent",
     "jrpg-soundtrack",
 ]
 dependencies = [

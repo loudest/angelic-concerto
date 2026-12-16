@@ -141,9 +141,14 @@ class OrchTrack:
         if p is None or p < self.lo or p > self.hi:
             return
         s0 = self.conductor.beat_samp(start_beat, self.rng, jitter_ms=jitter_ms)
-        s1 = max(s0 + 480, self.conductor.beat_samp(start_beat + dur_beats, self.rng, jitter_ms=jitter_ms * 0.4))
+        s0 = min(s0, max(0, self.conductor.total_samples - 256))
+        s1 = min(
+            self.conductor.total_samples,
+            max(s0 + 256, self.conductor.beat_samp(start_beat + dur_beats, self.rng, jitter_ms=jitter_ms * 0.4)),
+        )
         v = max(1, min(127, int(round(vel + self.rng.uniform(-3, 3)))))
-        self.notes.append([s0, s1, p, v])
+        if s1 > s0:
+            self.notes.append([s0, s1, p, v])
 
     def dyn(self, beat: float, cc1_val: float, cc11_val=None):
         s = self.conductor.beat_samp(beat)

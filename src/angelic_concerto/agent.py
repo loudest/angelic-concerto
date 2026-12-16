@@ -1,0 +1,354 @@
+"""
+Angelic Maestro — Autonomous Multi-Provider AI Orchestration Agent.
+
+Drives the full closed-loop symphonic production workflow from a natural-language brief:
+  1. Loads workspace/plugin compositional skills (`rules/AGENTS.md` + `skills/*/SKILL.md`)
+  2. Plans an original multi-movement Symphonic Blueprint via Gemini, OpenAI, Anthropic,
+     local LM Studio, or deterministic offline mode (`--provider local`)
+  3. Validates musical structure, pitch compasses, and exact sample duration
+  4. Compiles the safe declarative blueprint (or runs an existing preset) -> `score.json`
+  5. Renders all real studio-recorded orchestral stems via native C++17 SFZ engine + 5-tier IR
+  6. Builds, mixes & masters in ArtCraft SoundCraft (`--no-audio --control 0`)
+  7. Runs acoustic & visual QC, self-critiques any failing mastering gates, auto-polishes
+     bus headroom if needed, encodes 320 kbps MP3, and emits `MAESTRO_NOTES.md`.
+"""
+
+import glob
+import json
+import os
+import re
+import urllib.request
+from typing import Dict, Optional
+
+from .blueprint_compiler import compile_blueprint_to_score
+from .qc import analyze_master
+from .renderer import render_score
+from .soundcraft_bridge import (
+    DEFAULT_BUS_CONFIGS,
+    build_and_bounce_session,
+    encode_mp3,
+    open_session_in_soundcraft,
+)
+from .validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
+
+
+BLUEPRINT_SCHEMA_PROMPT = """Return ONLY valid JSON (no markdown fences) matching this schema:
+{
+  "title": "Concise Symphonic Title",
+  "album": "Album Name",
+  "genre": "Orchestral Soundtrack",
+  "conductor_notes": "2-3 sentences explaining the thematic arc, soloists, and key lifts.",
+  "movements": [
+    {
+      "name": "I. Movement Title",
+      "bars": 12,
+      "bpm": 80,
+      "rubato_ms": 20,
+      "key": "D minor",
+      "transpose": 0,
+      "style": "pastoral|forest|omen|adventure|battle|nocturne|triumph|epilogue",
+      "dynamics": 70,
+      "chords": ["i", "IV_dor", "bVI", "bVII", "i", "bVII", "bVI", "V7"],
+      "melody": [[0.0, 74, 1.5], [1.5, 76, 0.5], [2.0, 77, 1.0], [3.0, 81, 1.0]]
+    }
+  ]
+}
+Allowed chord symbols: i, IV_dor, bVI, bVII, bIII, iv, V7, v, bII, II7, IMaj, vi, iii, VMaj, IVMaj, trit.
+Ensure melody MIDI pitches are in [48, 88] and beat offsets span 4-8 bars cleanly.
+Choose clean integer BPMs so total movement durations match the user's requested length."""
+
+
+def _repo_root() -> str:
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def load_skill_context(root_dir: Optional[str] = None) -> str:
+    """Read rules/AGENTS.md and all skills/*/SKILL.md to ground the AI Maestro agent."""
+    root = root_dir or _repo_root()
+    chunks = []
+    rules_p = os.path.join(root, "rules", "AGENTS.md")
+    if os.path.isfile(rules_p):
+        with open(rules_p, "r", encoding="utf-8") as f:
+            chunks.append(f"## Core Rules\n{f.read().strip()}")
+    for skill_p in sorted(glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))):
+        with open(skill_p, "r", encoding="utf-8") as f:
+            chunks.append(f"## Skill: {os.path.basename(os.path.dirname(skill_p))}\n{f.read().strip()}")
+    return "\n\n---\n\n".join(chunks)
+
+
+def _extract_json(text: str) -> dict:
+    cleaned = text.strip()
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
+    if m:
+        cleaned = m.group(1)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError(f"LLM response did not contain a valid JSON object: {text[:300]}")
+    return json.loads(cleaned[start:end + 1])
+
+
+class LLMClient:
+    """Zero-dependency multi-provider LLM client (Gemini, OpenAI, Anthropic, LM Studio, Local)."""
+
+    def __init__(self, provider: str = "local", model: Optional[str] = None, base_url: Optional[str] = None):
+        self.provider = provider.lower()
+        self.model = model
+        self.base_url = base_url
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> dict:
+        if self.provider == "local":
+            return self._local_deterministic_blueprint(user_prompt)
+        if self.provider == "gemini":
+            return self._call_gemini(system_prompt, user_prompt)
+        if self.provider in ("openai", "lmstudio"):
+            return self._call_openai_compat(system_prompt, user_prompt)
+        if self.provider == "anthropic":
+            return self._call_anthropic(system_prompt, user_prompt)
+        raise ValueError(f"Unsupported provider '{self.provider}'. Use gemini|openai|anthropic|lmstudio|local.")
+
+    def _http_post_json(self, url: str, payload: dict, headers: Dict[str, str]) -> dict:
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _call_gemini(self, system_prompt: str, user_prompt: str) -> dict:
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            raise EnvironmentError("GEMINI_API_KEY is not set.")
+        model = self.model or "gemini-2.5-pro"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        data = self._http_post_json(url, {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
+        }, {"Content-Type": "application/json"})
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return _extract_json(text)
+
+    def _call_openai_compat(self, system_prompt: str, user_prompt: str) -> dict:
+        is_lms = self.provider == "lmstudio"
+        base = (self.base_url or os.environ.get("LMSTUDIO_URL" if is_lms else "OPENAI_BASE_URL")
+                or ("http://127.0.0.1:1234/v1" if is_lms else "https://api.openai.com/v1")).rstrip("/")
+        api_key = os.environ.get("OPENAI_API_KEY", "lm-studio" if is_lms else "")
+        if not api_key and not is_lms:
+            raise EnvironmentError("OPENAI_API_KEY is not set.")
+        model = self.model or ("local-model" if is_lms else "gpt-4.1")
+        data = self._http_post_json(f"{base}/chat/completions", {
+            "model": model,
+            "temperature": 0.7,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }, {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+        return _extract_json(data["choices"][0]["message"]["content"])
+
+    def _call_anthropic(self, system_prompt: str, user_prompt: str) -> dict:
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise EnvironmentError("ANTHROPIC_API_KEY is not set.")
+        model = self.model or "claude-sonnet-4-20250514"
+        data = self._http_post_json("https://api.anthropic.com/v1/messages", {
+            "model": model,
+            "max_tokens": 4096,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }, {
+            "Content-Type": "application/json",
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        })
+        return _extract_json(data["content"][0]["text"])
+
+    def _local_deterministic_blueprint(self, user_prompt: str) -> dict:
+        """Offline deterministic maestro planner — parses duration/mood from prompt with zero API key."""
+        brief_clean = user_prompt.split("for this request:\n", 1)[-1].split("\n\nFix these", 1)[0].strip()
+        low = brief_clean.lower()
+        m_min = re.search(r"(\d+)\s*[-]?\s*(?:min(?:ute)?s?\b)", low)
+        target_min = int(m_min.group(1)) if m_min else 4
+        is_boss = any(w in low for w in ("boss", "battle", "final fantasy", "epic", "apocalypse", "war"))
+        is_mana = any(w in low for w in ("mana", "chrono", "forest", "pastoral", "village", "winter"))
+
+        if target_min >= 6:
+            movements = [
+                {"name": "I. Dawn of the Ancient Canopy", "bars": 16, "bpm": 80, "rubato_ms": 22, "key": "D minor", "transpose": 0, "style": "pastoral", "dynamics": 66, "chords": ["i", "IV_dor", "bVI", "bVII", "i", "bVII", "bVI", "V7"]},
+                {"name": "II. Whispering Woods", "bars": 24, "bpm": 96, "rubato_ms": 14, "key": "A minor", "transpose": -5, "style": "pastoral", "dynamics": 78, "chords": ["i", "bVII", "bVI", "bVII", "i", "v", "bVI", "V7"]},
+                {"name": "III. Corridors of Light", "bars": 24, "bpm": 120, "rubato_ms": 6, "key": "E minor", "transpose": 2, "style": "forest", "dynamics": 94, "chords": ["i", "IV_dor", "bVI", "bVII", "bIII", "bVII", "i", "V7"]},
+                {"name": "IV. Horizon of Eternity", "bars": 32, "bpm": 128, "rubato_ms": 5, "key": "D minor", "transpose": 0, "style": "adventure", "dynamics": 114, "chords": ["i", "bVI", "bVII", "i", "iv", "bVI", "bVII", "V7"]},
+                {"name": "V. Storm at the Summit", "bars": 36, "bpm": 144, "rubato_ms": 4, "key": "F# minor", "transpose": 4, "style": "battle", "dynamics": 124, "chords": ["i", "bII", "bVI", "V7", "i", "bVI", "bVII", "V7"]},
+                {"name": "VI. Starlight Nocturne", "bars": 16, "bpm": 80, "rubato_ms": 26, "key": "G major", "transpose": 5, "style": "nocturne", "dynamics": 60, "chords": ["IMaj", "vi", "IV_dor", "VMaj", "iii", "vi", "IV_dor", "VMaj"]},
+                {"name": "VII. Celestial Awakening", "bars": 24, "bpm": 96, "rubato_ms": 12, "key": "D major", "transpose": 0, "style": "triumph", "dynamics": 120, "chords": ["IMaj", "vi", "IV_dor", "VMaj", "IMaj", "bVI", "bVII", "IMaj"]},
+                {"name": "VIII. Eternal Echoes", "bars": 9, "bpm": 60, "rubato_ms": 24, "key": "D major", "transpose": 0, "style": "epilogue", "dynamics": 68, "chords": ["IMaj", "bVI", "bVII", "IMaj"]},
+            ]
+        elif is_boss and not is_mana:
+            movements = [
+                {"name": "I. Crystal Prelude", "bars": 8, "bpm": 80, "rubato_ms": 22, "key": "C minor", "transpose": -2, "style": "pastoral", "dynamics": 64, "chords": ["i", "bVI", "bVII", "V7"]},
+                {"name": "II. Omen of the Eclipse", "bars": 8, "bpm": 80, "rubato_ms": 14, "key": "C minor", "transpose": -2, "style": "omen", "dynamics": 98, "chords": ["i", "bII", "i", "trit", "bVI", "bII", "bVII", "V7"]},
+                {"name": "III. Clash of Realms", "bars": 28, "bpm": 140, "rubato_ms": 5, "key": "D minor", "transpose": 0, "style": "battle", "dynamics": 118, "chords": ["i", "bVI", "bVII", "i", "iv", "bVI", "bVII", "V7"]},
+                {"name": "IV. Memory of Light", "bars": 10, "bpm": 80, "rubato_ms": 24, "key": "F major", "transpose": 3, "style": "nocturne", "dynamics": 62, "chords": ["IMaj", "vi", "IVMaj", "VMaj"]},
+                {"name": "V. Apotheosis", "bars": 36, "bpm": 144, "rubato_ms": 4, "key": "F# minor", "transpose": 4, "style": "battle", "dynamics": 126, "chords": ["i", "bII", "bVI", "V7", "i", "bVI", "bVII", "V7"]},
+                {"name": "VI. Radiant Finale", "bars": 18, "bpm": 80, "rubato_ms": 18, "key": "D major", "transpose": 0, "style": "triumph", "dynamics": 118, "chords": ["IMaj", "vi", "bVI", "bVII", "IMaj"]},
+            ]
+        else:
+            movements = [
+                {"name": "I. Morning Mist", "bars": 12, "bpm": 80, "rubato_ms": 22, "key": "D minor", "transpose": 0, "style": "pastoral", "dynamics": 64, "chords": ["i", "IV_dor", "bVI", "bVII"]},
+                {"name": "II. Canopy Trail", "bars": 24, "bpm": 120, "rubato_ms": 6, "key": "E minor", "transpose": 2, "style": "forest", "dynamics": 94, "chords": ["i", "IV_dor", "bVI", "bVII", "bIII", "bVII", "i", "V7"]},
+                {"name": "III. Wings Across Time", "bars": 32, "bpm": 128, "rubato_ms": 5, "key": "D minor", "transpose": 0, "style": "adventure", "dynamics": 116, "chords": ["i", "bVI", "bVII", "i", "iv", "bVI", "bVII", "V7"]},
+                {"name": "IV. Moonlight Reflection", "bars": 12, "bpm": 80, "rubato_ms": 24, "key": "G major", "transpose": 5, "style": "nocturne", "dynamics": 62, "chords": ["IMaj", "vi", "IV_dor", "VMaj"]},
+                {"name": "V. Dawn of Eternity", "bars": 16, "bpm": 96, "rubato_ms": 14, "key": "D major", "transpose": 0, "style": "triumph", "dynamics": 120, "chords": ["IMaj", "vi", "bVI", "bVII", "IMaj"]},
+                {"name": "VI. Gentle Sunset", "bars": 5, "bpm": 60, "rubato_ms": 24, "key": "D major", "transpose": 0, "style": "epilogue", "dynamics": 66, "chords": ["IMaj", "bVI", "bVII", "IMaj"]},
+            ]
+
+        short_brief = brief_clean[:60].rsplit(" ", 1)[0].strip() if len(brief_clean) > 60 else brief_clean
+        return {
+            "title": f"Angelic Concerto: {short_brief.title()}",
+            "album": "Angelic Concerto Autonomous Suite",
+            "genre": "Orchestral Symphonic Soundtrack",
+            "conductor_notes": f"Autonomously planned multi-movement 200-piece symphonic suite for brief: '{brief_clean}'.",
+            "movements": movements,
+        }
+
+
+class AngelicMaestroAgent:
+    """Closed-loop Autonomous AI Symphonic Composition, Rendering, Mixing & QC Agent."""
+
+    def __init__(self, provider: str = "local", model: Optional[str] = None,
+                 base_url: Optional[str] = None, sso_dir: Optional[str] = None,
+                 soundcraft_bin: Optional[str] = None):
+        self.llm = LLMClient(provider=provider, model=model, base_url=base_url)
+        self.sso_dir = sso_dir
+        self.soundcraft_bin = soundcraft_bin
+        self.skill_context = load_skill_context()
+
+    def plan_blueprint(self, brief: str, max_retries: int = 2) -> dict:
+        system = (
+            "You are Angelic Maestro, a master orchestral composer and audio engineer. "
+            "Follow the loaded Angelic Concerto compositional rules and skills strictly.\n\n"
+            f"{self.skill_context}\n\n{BLUEPRINT_SCHEMA_PROMPT}"
+        )
+        prompt = f"Compose an original concert grand symphonic blueprint for this request:\n{brief}"
+        last_errs = []
+        for attempt in range(max_retries + 1):
+            if last_errs:
+                prompt += f"\n\nFix these validation errors from the previous draft: {last_errs}"
+            bp = self.llm.complete_json(system, prompt)
+            errs = validate_blueprint(bp)
+            if not errs:
+                return bp
+            last_errs = errs
+        raise RuntimeError(f"Agent failed to produce a valid blueprint after retries: {last_errs}")
+
+    def run(self, brief: str, out_dir: str, render_audio: bool = True, mix_soundcraft: bool = True,
+            open_gui: bool = False, max_qc_passes: int = 2) -> dict:
+        """Execute the full autonomous Plan -> Compile -> Render -> Mix -> QC -> Auto-Polish loop."""
+        out = os.path.abspath(out_dir)
+        os.makedirs(out, exist_ok=True)
+
+        # 1. Plan & Validate Blueprint
+        bp = self.plan_blueprint(brief)
+        bp_path = os.path.join(out, "blueprint.json")
+        with open(bp_path, "w") as f:
+            json.dump(bp, f, indent=2)
+
+        # 2. Compile Safe Declarative Blueprint -> 200-Person Score JSON
+        score_path = os.path.join(out, "score.json")
+        score = compile_blueprint_to_score(bp, score_path)
+        score_errs = validate_score_payload(score)
+        if score_errs:
+            raise RuntimeError(f"Compiled score failed validation: {score_errs}")
+
+        report = {
+            "brief": brief,
+            "provider": self.llm.provider,
+            "title": bp["title"],
+            "blueprint_path": bp_path,
+            "score_path": score_path,
+            "duration_sec": score["total_seconds"],
+            "track_count": len(score["tracks"]),
+            "passes": [],
+        }
+
+        if not render_audio:
+            self._write_maestro_notes(out, bp, report)
+            return report
+
+        # 3. Render Real Studio Stems via Native C++17 Engine + 5-Tier Concert Hall IR
+        stems_dir = os.path.join(out, "stems")
+        render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir)
+        report["stems_dir"] = stems_dir
+
+        if not mix_soundcraft:
+            self._write_maestro_notes(out, bp, report)
+            return report
+
+        # 4. Closed-Loop SoundCraft Mix -> QC -> Autonomous Self-Critique & Auto-Polish!
+        scraft_path = os.path.join(out, "master.scraft")
+        wav_path = os.path.join(out, "master_48k24b.wav")
+        mp3_path = os.path.join(out, "master_320k.mp3")
+        png_path = os.path.join(out, "master_qc.png")
+
+        for p_idx in range(1, max_qc_passes + 1):
+            mix_res = build_and_bounce_session(
+                score_path, stems_dir, scraft_path, wav_path,
+                soundcraft_bin=self.soundcraft_bin,
+                clear_cached_audio_files=(p_idx > 1),
+            )
+            qc_stats = analyze_master(wav_path, score_json_path=score_path, out_png=png_path)
+            passed, findings, bus_deltas = evaluate_qc_gates(qc_stats, mix_res.get("bounce"))
+            report["passes"].append({
+                "pass": p_idx, "passed": passed, "findings": findings,
+                "bounce": mix_res.get("bounce"), "health": mix_res.get("health"),
+                "qc": {k: v for k, v in qc_stats.items() if k != "sections"},
+            })
+            if not bus_deltas or p_idx == max_qc_passes:
+                break
+            # Apply autonomous mastering bus adjustments to score.json before next pass
+            self._apply_bus_deltas(score_path, bus_deltas)
+
+        encode_mp3(wav_path, mp3_path, metadata=score.get("metadata"))
+        report.update({"session_path": scraft_path, "wav_path": wav_path, "mp3_path": mp3_path, "qc_png": png_path})
+
+        if open_gui:
+            open_session_in_soundcraft(scraft_path)
+
+        self._write_maestro_notes(out, bp, report)
+        return report
+
+    def _apply_bus_deltas(self, score_path: str, deltas: Dict[str, float]):
+        with open(score_path, "r") as f:
+            spec = json.load(f)
+        bcs = spec.get("bus_configs") or [dict(b) for b in DEFAULT_BUS_CONFIGS]
+        all_delta = deltas.get("__all__", 0.0)
+        for b in bcs:
+            b["fader_db"] = round(float(b.get("fader_db", -3.0)) + all_delta + deltas.get(b["name"], 0.0), 2)
+        spec["bus_configs"] = bcs
+        with open(score_path, "w") as f:
+            json.dump(spec, f)
+
+    def _write_maestro_notes(self, out_dir: str, bp: dict, report: dict):
+        with open(os.path.join(out_dir, "agent_session_report.json"), "w") as f:
+            json.dump(report, f, indent=2)
+        lines = [
+            f"# {bp['title']}",
+            "",
+            f"- **Brief:** {report['brief']}",
+            f"- **Provider:** `{report['provider']}`",
+            f"- **Duration:** `{report['duration_sec']:.3f} s` | **Stems:** `{report['track_count']}`",
+            f"- **Conductor Notes:** {bp.get('conductor_notes', '')}",
+            "",
+            "## Movements",
+        ]
+        for mv in bp.get("movements", []):
+            lines.append(f"- **{mv['name']}** — `{mv['bars']}` bars @ `{mv['bpm']} BPM` ({mv.get('key', '')}, `{mv.get('style', '')}`)")
+        if report["passes"]:
+            last = report["passes"][-1]
+            lines += ["", "## Mastering QC Result", f"- **Passed:** `{last['passed']}`"]
+            if last.get("bounce"):
+                b = last["bounce"]
+                lines.append(f"- **LUFS:** `{b.get('lufs', 0):.2f}` | **Peak:** `{b.get('peak_db', 0):+.2f} dBFS` | **True Peak:** `{b.get('true_peak_db', 0):+.2f} dBTP`")
+            for fnd in last.get("findings", []):
+                lines.append(f"- {fnd}")
+        with open(os.path.join(out_dir, "MAESTRO_NOTES.md"), "w") as f:
+            f.write("\n".join(lines) + "\n")

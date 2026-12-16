@@ -1,7 +1,14 @@
 {
   "name": "angelic-concerto",
-  "version": "0.1.0",
-  "description": "An autonomous AI orchestration harness and compositional skill suite for generating realistic concert grand masterpieces.",
+  "displayName": "Angelic Concerto",
+  "version": "0.2.0",
+  "description": "An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Compose and render a 5-minute nostalgic Chrono Trigger snow village symphony with Concert Grand Piano and Solo Cello",
+    "Generate the 200-piece Final Fantasy symphony (Aeterna Fantasia) with real studio orchestral stems and ArtCraft SoundCraft mastering",
+    "Reproduce Chronicles of the Mana Tree (7:00) end-to-end and audit its LUFS, true peak, stereo phase, and spectrogram QC"
+  ],
   "author": {
     "name": "Ronald K. Ning",
     "url": "https://github.com/loudest"

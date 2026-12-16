@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 
+from .agent import AngelicMaestroAgent
 from .qc import analyze_master
 from .renderer import render_score
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
@@ -72,6 +73,19 @@ def main(argv=None):
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
+    p_ag = sub.add_parser("agent", help="Run the Autonomous AI Maestro Agent from a natural-language brief.")
+    p_ag.add_argument("brief", help="Natural-language musical brief (e.g., '5-minute nostalgic Chrono Trigger snow village symphony').")
+    p_ag.add_argument("--provider", default="local", choices=["local", "gemini", "openai", "anthropic", "lmstudio"], help="LLM backend provider (default: local offline planner).")
+    p_ag.add_argument("--model", default=None, help="Optional model override for the chosen provider.")
+    p_ag.add_argument("--base-url", default=None, help="Optional base URL for OpenAI-compatible/LM Studio endpoints.")
+    p_ag.add_argument("--out-dir", default="output/maestro_session", help="Output directory for blueprint, score, stems, master & QC.")
+    p_ag.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
+    p_ag.add_argument("--soundcraft-bin", default=None, help="Override ArtCraft SoundCraft binary path.")
+    p_ag.add_argument("--plan-only", action="store_true", help="Stop after planning, validating, and compiling score.json.")
+    p_ag.add_argument("--skip-mix", action="store_true", help="Render stems but skip ArtCraft SoundCraft mixing.")
+    p_ag.add_argument("--max-qc-passes", type=int, default=2, help="Maximum closed-loop QC auto-polish iterations.")
+    p_ag.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
+
     args = parser.parse_args(argv)
 
     if args.command == "build-engine":
@@ -111,6 +125,23 @@ def main(argv=None):
         encode_mp3(wav_p, mp3_p, metadata=spec.get("metadata"))
         if args.open:
             open_session_in_soundcraft(scraft_p)
+    elif args.command == "agent":
+        maestro = AngelicMaestroAgent(
+            provider=args.provider,
+            model=args.model,
+            base_url=args.base_url,
+            sso_dir=args.sso_dir,
+            soundcraft_bin=args.soundcraft_bin,
+        )
+        report = maestro.run(
+            brief=args.brief,
+            out_dir=args.out_dir,
+            render_audio=not args.plan_only,
+            mix_soundcraft=not (args.plan_only or args.skip_mix),
+            open_gui=args.open,
+            max_qc_passes=args.max_qc_passes,
+        )
+        print(f"Maestro completed '{report['title']}' ({report['duration_sec']:.1f}s, {report['track_count']} stems) -> {args.out_dir}")
 
 
 if __name__ == "__main__":

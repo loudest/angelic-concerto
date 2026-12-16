@@ -1,6 +1,6 @@
 # Angelic Concerto
 
-**An autonomous AI orchestration harness and compositional skill suite for generating realistic concert grand masterpieces.**
+**An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces.**
 
 > **Reference Master Sample:** Listen to [**Chronicles of the Mana Tree — Echoes Across Time (7:00)**](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree) on SoundCloud — composed, rendered across 38 real studio-sampled orchestral stems, mixed on a 49-track **ArtCraft SoundCraft** console, and verified end-to-end by this harness.
 
@@ -8,13 +8,14 @@
 
 ## Why Angelic Concerto?
 
-Standard MIDI-to-audio pipelines sound thin and mechanical because they rely on compressed General MIDI banks, rigid quantized tempos, single-voice patches, and flat algorithmic reverb. **Angelic Concerto** bridges AI composition with real-world concert hall physics:
+Standard MIDI-to-audio pipelines sound thin and mechanical because they rely on compressed General MIDI banks, rigid quantized tempos, single-voice patches, and flat algorithmic reverb. **Angelic Concerto** combines an **Autonomous AI Maestro Agent**, **real studio-recorded orchestral samples**, and **concert hall physics**:
 
-1. **Real Studio-Recorded Multi-Articulation Samples (SFZ / WAV / FLAC):** Native support for the open-source **Sonatina Symphonic Orchestra (SSO)** (`3,827` stereo recordings) with dedicated **Legato/Sustain**, **2× Round-Robin Staccato/Spiccato**, **Tremolo**, **Pizzicato**, **Soloists**, **4-Velocity-Layer Concert Grand Piano**, **5-Rank Cathedral Pipe Organ**, **Chromatic Male & Female Opera Choirs**, and **Real Timpani Hits, Rolls & Crescendo Rolls**.
-2. **Native C++17 Multi-Desk 200-Person Symphonic DSP Engine (`engine/orchestra_engine.cpp`):** Scales studio recordings to a breathing 200-musician orchestra using multi-desk divisi layering (`desks=2..3`), human onset micro-timing, micro-intonation drift, delayed organic vibrato bloom, Catmull-Rom cubic interpolation, equal-power Hann sustain looping, and dynamic `CC1/CC11` acoustic brightness filtering.
-3. **Physical 5-Tier Concert Hall 3D Acoustics (`acoustics.py`):** Applies stage-depth early reflections and stereo hall convolution across 5 tiers (`stage_spotlight`, `front_strings`, `mid_winds_keys`, `rear_brass_perc`, `cathedral_loft`) before unified concert hall mixing.
-4. **Autonomous ArtCraft SoundCraft Mixing & Mastering Bridge (`soundcraft_bridge.py`):** Drives SoundCraft headlessly over TCP JSON-RPC (`--no-audio --control 0`) to construct a color-coded 49-track multi-bus console, run a 5-stage true-peak-safe cinema mastering chain (`<= -1.0 dBTP`), verify `session.audio_health`, bounce 48 kHz / 24-bit WAV, encode 320 kbps MP3, and launch the finished `.scraft` session cleanly.
-5. **Drop-In Compositional AI Agent Skill Suite (`skills/` + `plugin.json`):** Four modular `SKILL.md` skills (`concert-orchestrator`, `jrpg-symphonic-composer`, `acoustic-hall-engineer`, `symphonic-mastering-qc`) ready for Antigravity, Claude Code, Codex, and custom agent harnesses.
+1. **Autonomous AI Maestro Agent (`agent.py`, `angelic-concerto agent`, `agents/angelic-maestro.md`):** Takes any natural-language musical brief, dynamically loads the full compositional skill suite (`rules/AGENTS.md` + `skills/*/SKILL.md`), plans an original multi-movement **Symphonic Blueprint** via **Gemini, OpenAI, Anthropic, local LM Studio, or zero-key offline mode**, compiles it safely with zero `exec()`, renders all 200-person orchestral stems, mixes & masters in SoundCraft, runs quantitative QC, and auto-polishes failing mastering gates in a closed loop.
+2. **Real Studio-Recorded Multi-Articulation Samples (SFZ / WAV / FLAC):** Native support for the open-source **Sonatina Symphonic Orchestra (SSO)** (`3,827` stereo recordings) with dedicated **Legato/Sustain**, **2× Round-Robin Staccato/Spiccato**, **Tremolo**, **Pizzicato**, **Soloists**, **4-Velocity-Layer Concert Grand Piano**, **5-Rank Cathedral Pipe Organ**, **Chromatic Male & Female Opera Choirs**, and **Real Timpani Hits, Rolls & Crescendo Rolls**.
+3. **Native C++17 Multi-Desk 200-Person Symphonic DSP Engine (`engine/orchestra_engine.cpp`):** Scales studio recordings to a breathing 200-musician orchestra using multi-desk divisi layering (`desks=2..3`), human onset micro-timing, micro-intonation drift, delayed organic vibrato bloom, Catmull-Rom cubic interpolation, equal-power Hann sustain looping, and dynamic `CC1/CC11` acoustic brightness filtering.
+4. **Physical 5-Tier Concert Hall 3D Acoustics (`acoustics.py`):** Applies stage-depth early reflections and stereo hall convolution across 5 tiers (`stage_spotlight`, `front_strings`, `mid_winds_keys`, `rear_brass_perc`, `cathedral_loft`) before unified concert hall mixing.
+5. **Autonomous ArtCraft SoundCraft Mixing & Mastering Bridge (`soundcraft_bridge.py`):** Drives SoundCraft headlessly over TCP JSON-RPC (`--no-audio --control 0`) to construct a color-coded multi-bus console, run a 5-stage true-peak-safe cinema mastering chain (`<= -1.0 dBTP`), verify `session.audio_health`, bounce 48 kHz / 24-bit WAV, encode 320 kbps MP3, and launch the finished `.scraft` session cleanly.
+6. **Drop-In Native Plugin Agent & 5-Skill Suite (`plugin.json` + `agents/` + `skills/`):** Ships with the native `angelic-maestro` subagent definition, vector plugin icon (`assets/logo.svg`), workspace rules, and 5 modular `SKILL.md` skills ready for Antigravity, Claude Code, Codex, and custom harnesses.
 
 ---
 
@@ -22,23 +23,66 @@ Standard MIDI-to-audio pipelines sound thin and mechanical because they rely on 
 
 ```mermaid
 flowchart LR
-    A["AI Agent + Skill Suite\n(skills/*/SKILL.md)"] --> B["Python Composition API\n(ConductorMap · OrchTrack)"]
-    B --> C["Score JSON\n(Multi-Tempo · Rubato · CC1/CC11)"]
+    U["Natural-Language Brief\nor Flagship Preset"] --> A["Angelic Maestro Agent\n(Gemini / OpenAI / Claude / LM Studio / Local)"]
+    K["Plugin Skill Suite\n(rules/AGENTS.md · skills/*/SKILL.md)"] --> A
+    A --> V["Declarative Blueprint Validator\n& Safe Compiler (Zero exec)"]
+    V --> C["Score JSON\n(ConductorMap · Rubato · CC1/CC11)"]
     C --> D["Native C++17 SFZ Engine\n(Multi-Desk · Cubic · Vibrato)"]
     S["Real Studio Samples\n(Sonatina SFZ · WAV/FLAC)"] --> D
     D --> E["5-Tier Concert Hall IR\n(FFT Depth Convolution)"]
-    E --> F["ArtCraft SoundCraft RPC\n(49-Track Console · 5-Stage Master)"]
-    F --> G["Acoustic & Visual QC\n(LUFS · dBTP · Phase · Spectrogram)"]
-    G --> H["Deliverables\n(.scraft · 48k/24b WAV · 320k MP3)"]
+    E --> F["ArtCraft SoundCraft RPC\n(Multi-Bus Console · 5-Stage Master)"]
+    F --> G["Acoustic & Visual QC Critic\n(LUFS · dBTP · Phase · Spectrogram)"]
+    G -- "Auto-Polish Bus Deltas\n(Pass 2+)" --> F
+    G -- "Verified" --> H["Deliverables\n(.scraft · WAV · MP3 · MAESTRO_NOTES.md)"]
 ```
 
 ---
 
-## Reference Sample: *Chronicles of the Mana Tree* (`7:00.000`)
+## Autonomous AI Maestro Agent
+
+Compose, render, mix, verify, and auto-polish an original 200-piece symphonic work directly from a prompt:
+
+```bash
+# Offline deterministic mode (zero API key required — great for quick tests or air-gapped runs)
+angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony with grand piano and cello" \
+  --provider local \
+  --out-dir output/snow_village \
+  --open
+
+# Plan, validate & compile blueprint.json + score.json + MAESTRO_NOTES.md in <1 second
+angelic-concerto agent "6-minute Final Fantasy crystal airship overture" \
+  --provider gemini \
+  --plan-only \
+  --out-dir output/crystal_airship
+```
+
+### Supported LLM Providers (Zero Extra Dependencies)
+
+| Provider | Flag | Environment Variable / Endpoint | Default Model |
+| :--- | :--- | :--- | :--- |
+| **Google Gemini** | `--provider gemini` | `GEMINI_API_KEY` | `gemini-2.5-pro` |
+| **OpenAI** | `--provider openai` | `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`) | `gpt-4.1` |
+| **Anthropic Claude** | `--provider anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
+| **LM Studio (Local)** | `--provider lmstudio` | `LMSTUDIO_URL` (default `http://127.0.0.1:1234/v1`) | `local-model` |
+| **Offline Local** | `--provider local` | *(none)* | deterministic maestro planner |
+
+### Closed-Loop Acoustic QC Auto-Polish
+After SoundCraft bounces `master_48k24b.wav`, `validator.evaluate_qc_gates()` audits:
+- **Zero clipping & NaN/Inf** (`clips == 0`)
+- **True Peak ceiling** (`<= -1.0 dBTP`) and **Integrated Loudness** (`-16.5` to `-10.5 LUFS`, target `-13.0` to `-11.5 LUFS`)
+- **Concert dynamic range** (`crest >= 9.5 dB`), **positive stereo phase correlation**, **low-mid spectral balance** (`< 45%`), and **silent ending tail** (`<= -55.0 dBFS`)
+
+If any headroom, loudness, or low-mid mud threshold trips, the agent automatically computes targeted bus fader adjustments, clears SoundCraft's cached `Audio Files/`, re-bounces Pass 2, re-verifies QC, encodes 320 kbps MP3, and emits `MAESTRO_NOTES.md` and `agent_session_report.json`.
+
+---
+
+## Reproducible Flagship Masterpieces
+
+### 1. *Chronicles of the Mana Tree — Echoes Across Time* (`7:00.000`)
 
 Listen on SoundCloud: **[https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree)**
 
-Reproducible directly from [`presets/chronicles_of_the_mana_tree.py`](presets/chronicles_of_the_mana_tree.py) — an 8-movement, 7-minute *Chrono Trigger × Secret of Mana* symphonic suite (`38` real audio stems → `49`-track SoundCraft console):
+Reproducible from [`presets/chronicles_of_the_mana_tree.py`](presets/chronicles_of_the_mana_tree.py) — an 8-movement, 7-minute *Chrono Trigger × Secret of Mana* symphonic suite (`38` real audio stems → `49`-track SoundCraft console):
 
 | Movement | Time | Tempo & Key | Measured RMS | Orchestration Highlight |
 | :--- | :--- | :--- | ---: | :--- |
@@ -52,6 +96,13 @@ Reproducible directly from [`presets/chronicles_of_the_mana_tree.py`](presets/ch
 | **VIII. Epilogue: Seed of the World** | `6:24.0–7:00.0` | `60 BPM` · D Major | `-20.70 dBFS` | Gradual sunset taper to Piano, Harp, Celesta & Flute dissolving to `-112.03 dBFS` |
 
 **Verified Master Specs:** `420.000 s` (`20,160,000` samples @ `48 kHz / 24-bit`) · **`-12.30 LUFS`** · Sample Peak **`-1.70 dBFS`** · True Peak **`-1.63 dBTP`** · Crest Factor **`13.97 dB`** · **`0` clips** · `session.audio_health: healthy=true`.
+
+### 2. *Aeterna Fantasia — 200-Piece Final Fantasy Symphony* (`4:00.000`)
+
+Reproducible from [`presets/aeterna_fantasia_ff200.py`](presets/aeterna_fantasia_ff200.py) — a 6-movement, 4-minute Nobuo Uematsu-inspired 200-piece orchestral epic (`36` real audio stems → `46`-track SoundCraft console):
+
+- **Movements:** *I. Crystal Prelude* (`80 BPM`, Cm) → *II. Omen of the Eclipse* (`80 BPM`, Cm Phrygian/tritone) → *III. Clash of the Espers* (`140 BPM`, Dm) → *IV. Memory of Aerith* (`80 BPM`, F Major nocturne) → *V. Apotheosis — One-Winged Ascension* (`144 BPM`, Em → F♯m key lift with 5-rank Cathedral Pipe Organ & 80-voice Opera Choir) → *VI. Aeterna Fantasia Finale* (`80 BPM`, D Major sunrise).
+- **Verified Master Specs:** `240.000 s` (`11,520,000` samples @ `48 kHz / 24-bit`) · **`-11.97 LUFS`** · Sample Peak **`-1.70 dBFS`** · True Peak **`-1.64 dBTP`** · Stereo Correlation **`+0.36..+0.45`** · **`0` clips** · `session.audio_health: healthy=true`.
 
 ---
 
@@ -75,16 +126,21 @@ python3 -m pip install -e .
 bash scripts/setup_samples.sh
 ```
 
-### 3. Run the Autonomous End-to-End Pipeline
+### 3. Run the Autonomous End-to-End Pipeline or AI Maestro Agent
 ```bash
-# Reproduces Chronicles of the Mana Tree (7:00):
-# compose -> render 38 stems -> mix & bounce in ArtCraft SoundCraft -> QC -> 320k MP3
+# Option A: Let the Autonomous AI Maestro compose from any prompt
+angelic-concerto agent "4-minute soaring Final Fantasy sky citadel symphony" --provider gemini --out-dir output/sky_citadel --open
+
+# Option B: Reproduce Chronicles of the Mana Tree (7:00)
 angelic-concerto run --preset chronicles_of_the_mana_tree --out-dir output/chronicles --open
+
+# Option C: Reproduce Aeterna Fantasia — 200-Piece Final Fantasy Symphony (4:00)
+angelic-concerto run --preset aeterna_fantasia_ff200 --out-dir output/aeterna_fantasia --open
 ```
 
 Or run individual stages:
 ```bash
-angelic-concerto compose --preset chronicles_of_the_mana_tree --out output/score.json
+angelic-concerto compose --preset aeterna_fantasia_ff200 --out output/score.json
 angelic-concerto render  --score output/score.json --out-dir output/stems --workers 8
 angelic-concerto mix     --score output/score.json --stems output/stems \
                          --session output/master.scraft --wav output/master_48k24b.wav --mp3 output/master_320k.mp3
@@ -93,18 +149,25 @@ angelic-concerto qc      --wav output/master_48k24b.wav --score output/score.jso
 
 ---
 
-## Compositional AI Skill Suite
+## Native AI Agent & Compositional Skill Suite
 
-Angelic Concerto ships as a native **Antigravity Plugin** (`plugin.json` + `rules/AGENTS.md` + `skills/`) and auto-discovered **Workspace Skill Suite** (`.agents/skills.json`):
+Angelic Concerto ships as a native **Antigravity / Claude Code Plugin** (`plugin.json` + `agents/` + `rules/AGENTS.md` + `skills/` + `assets/logo.svg`) and auto-discovered **Workspace Skill Suite** (`.agents/skills.json`):
 
+### Bundled Agent
+| Agent | Purpose |
+| :--- | :--- |
+| [`angelic-maestro`](agents/angelic-maestro.md) | Autonomous symphonic director coordinating planning, 200-piece SFZ rendering, ArtCraft SoundCraft mastering, and closed-loop QC auto-polish |
+
+### Bundled Skills
 | Skill | Purpose |
 | :--- | :--- |
 | [`concert-orchestrator`](skills/concert-orchestrator/SKILL.md) | Master 5-stage autonomous production runbook from concept to verified WAV/MP3/`.scraft` |
+| [`autonomous-maestro-agent`](skills/autonomous-maestro-agent/SKILL.md) | Multi-provider `angelic-concerto agent` / `AngelicMaestroAgent` workflow, safe declarative blueprint schema & QC auto-polish |
 | [`jrpg-symphonic-composer`](skills/jrpg-symphonic-composer/SKILL.md) | Multi-tempo `ConductorMap`, rubato, modal harmony, articulation splitting & thematic continuity |
 | [`acoustic-hall-engineer`](skills/acoustic-hall-engineer/SKILL.md) | 200-musician multi-desk humanization, SFZ parsing safety & 5-tier concert hall convolution |
 | [`symphonic-mastering-qc`](skills/symphonic-mastering-qc/SKILL.md) | ArtCraft SoundCraft RPC console routing, 5-stage true-peak-safe mastering & spectrogram QC |
 
-To use the skills in your agent workspace, open this repository directly (auto-discovered via `.agents/skills.json`) or install it as a plugin pointing to `https://github.com/loudest/angelic-concerto`.
+To use the agent and skills in your workspace, open this repository directly or install it as a plugin pointing to `https://github.com/loudest/angelic-concerto`.
 
 ---
 
@@ -114,7 +177,7 @@ To use the skills in your agent workspace, open this repository directly (auto-d
 make test
 ```
 
-Runs the full automated unit & integration suite (`tests/test_harness.py`), verifying C++ engine compilation, SFZ parsing (`#define`, `#include`, note names, loop regions), native C++ ctypes rendering on synthetic WAV fixtures, 5-tier concert hall IR convolution, exact 420.000 s `ConductorMap` precision for the flagship preset, and acoustic QC reporting.
+Runs the full automated unit & integration suite (`tests/test_harness.py`), verifying C++ engine compilation, SFZ parsing (`#define`, `#include`, note names, loop regions), native C++ ctypes rendering on synthetic WAV fixtures, 5-tier concert hall IR convolution, both flagship presets (`chronicles_of_the_mana_tree` `420.000 s` & `aeterna_fantasia_ff200` `240.000 s`), declarative blueprint validation & compilation, QC gate self-critique, and the closed-loop `AngelicMaestroAgent` + CLI harness.
 
 ---
 
