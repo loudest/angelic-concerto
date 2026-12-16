@@ -1,0 +1,117 @@
+"""Autonomous CLI harness for Angelic Concerto."""
+
+import argparse
+import importlib.util
+import os
+import subprocess
+import sys
+
+from .qc import analyze_master
+from .renderer import render_score
+from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
+
+
+def _repo_root() -> str:
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def _load_preset_module(preset_name_or_path: str):
+    if os.path.isfile(preset_name_or_path):
+        path = os.path.abspath(preset_name_or_path)
+    else:
+        name = preset_name_or_path[:-3] if preset_name_or_path.endswith(".py") else preset_name_or_path
+        path = os.path.join(_repo_root(), "presets", f"{name}.py")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Preset not found: {path}")
+    spec = importlib.util.spec_from_file_location("angelic_preset", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="angelic-concerto",
+        description="Autonomous AI orchestration harness for generating realistic concert grand symphonies.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("build-engine", help="Compile the native C++17 multi-desk SFZ DSP engine.")
+
+    p_setup = sub.add_parser("setup-sso", help="Download Sonatina Symphonic Orchestra (CC/open WAV/SFZ library).")
+    p_setup.add_argument("--dir", default=None, help="Target sample directory (default: ./samples/sso).")
+
+    p_comp = sub.add_parser("compose", help="Generate a score JSON from a compositional preset.")
+    p_comp.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or path to Python script.")
+    p_comp.add_argument("--out", required=True, help="Output score JSON path.")
+
+    p_ren = sub.add_parser("render", help="Render all orchestral stems via the native C++ SFZ engine + 5-tier hall IR.")
+    p_ren.add_argument("--score", required=True, help="Input score JSON path.")
+    p_ren.add_argument("--out-dir", required=True, help="Output directory for 48 kHz / 24-bit WAV stems.")
+    p_ren.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
+    p_ren.add_argument("--only", nargs="*", default=None, help="Optional subset of stem filenames to re-render.")
+    p_ren.add_argument("--workers", type=int, default=8, help="Parallel CPU render threads.")
+
+    p_mix = sub.add_parser("mix", help="Assemble multi-bus console in ArtCraft SoundCraft and bounce 48k/24b master.")
+    p_mix.add_argument("--score", required=True, help="Input score JSON path.")
+    p_mix.add_argument("--stems", required=True, help="Directory of rendered WAV stems.")
+    p_mix.add_argument("--session", required=True, help="Output .scraft session path.")
+    p_mix.add_argument("--wav", required=True, help="Output master WAV path.")
+    p_mix.add_argument("--mp3", default=None, help="Optional 320 kbps MP3 output path.")
+    p_mix.add_argument("--soundcraft-bin", default=None, help="Override SoundCraft executable path.")
+    p_mix.add_argument("--open", action="store_true", help="Open the resulting .scraft session in SoundCraft GUI.")
+
+    p_qc = sub.add_parser("qc", help="Run acoustic/mastering verification and generate waveform/spectrogram PNG.")
+    p_qc.add_argument("--wav", required=True, help="Master WAV path.")
+    p_qc.add_argument("--score", default=None, help="Optional score JSON for movement boundaries.")
+    p_qc.add_argument("--png", default=None, help="Optional PNG output path.")
+
+    p_run = sub.add_parser("run", help="Run the full autonomous end-to-end pipeline: compose -> render -> mix -> qc -> mp3.")
+    p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
+    p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
+    p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
+    p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "build-engine":
+        subprocess.run(["bash", os.path.join(_repo_root(), "engine", "build_engine.sh")], check=True)
+    elif args.command == "setup-sso":
+        cmd = ["bash", os.path.join(_repo_root(), "scripts", "setup_samples.sh")]
+        if args.dir:
+            cmd.append(args.dir)
+        subprocess.run(cmd, check=True)
+    elif args.command == "compose":
+        mod = _load_preset_module(args.preset)
+        mod.compose(args.out)
+    elif args.command == "render":
+        render_score(args.score, out_dir=args.out_dir, sso_dir=args.sso_dir, only_tracks=args.only, max_workers=args.workers)
+    elif args.command == "mix":
+        build_and_bounce_session(args.score, args.stems, args.session, args.wav, soundcraft_bin=args.soundcraft_bin)
+        if args.mp3:
+            encode_mp3(args.wav, args.mp3)
+        if args.open:
+            open_session_in_soundcraft(args.session)
+    elif args.command == "qc":
+        analyze_master(args.wav, score_json_path=args.score, out_png=args.png)
+    elif args.command == "run":
+        out = os.path.abspath(args.out_dir)
+        os.makedirs(out, exist_ok=True)
+        score_p = os.path.join(out, "score.json")
+        stems_p = os.path.join(out, "stems")
+        scraft_p = os.path.join(out, "master.scraft")
+        wav_p = os.path.join(out, "master_48k24b.wav")
+        mp3_p = os.path.join(out, "master_320k.mp3")
+        png_p = os.path.join(out, "master_qc.png")
+        mod = _load_preset_module(args.preset)
+        spec = mod.compose(score_p)
+        render_score(score_p, out_dir=stems_p, sso_dir=args.sso_dir)
+        build_and_bounce_session(score_p, stems_p, scraft_p, wav_p, clear_cached_audio_files=True)
+        analyze_master(wav_p, score_json_path=score_p, out_png=png_p)
+        encode_mp3(wav_p, mp3_p, metadata=spec.get("metadata"))
+        if args.open:
+            open_session_in_soundcraft(scraft_p)
+
+
+if __name__ == "__main__":
+    main()

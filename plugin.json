@@ -1,0 +1,14 @@
+{
+  "name": "angelic-concerto",
+  "version": "0.1.0",
+  "description": "An autonomous AI orchestration harness and compositional skill suite for generating realistic concert grand masterpieces.",
+  "author": {
+    "name": "Ronald K. Ning",
+    "url": "https://github.com/loudest"
+  },
+  "homepage": "https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loudest/angelic-concerto"
+  }
+}

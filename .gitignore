@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Compiled native engine artifacts
+engine/*.dylib
+engine/*.so
+engine/*.dll
+src/angelic_concerto/_native/*.dylib
+src/angelic_concerto/_native/*.so
+src/angelic_concerto/_native/*.dll
+
+# Bulky downloaded sample libraries & rendered audio / DAW outputs
+samples/
+soundfonts/
+output/
+stems/
+Audio Files/
+*.wav
+*.flac
+*.mp3
+*.aiff
+*.sf2
+*.scraft
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/
+*.log

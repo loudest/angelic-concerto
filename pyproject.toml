@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "angelic-concerto"
+version = "0.1.0"
+description = "An autonomous AI orchestration harness and compositional skill suite for generating realistic concert grand masterpieces."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+authors = [
+    { name = "Ronald K. Ning", email = "ronald.ning@gmail.com" },
+]
+keywords = [
+    "ai-music",
+    "orchestration",
+    "symphony",
+    "sfz",
+    "soundcraft",
+    "dsp",
+    "agent-skills",
+    "jrpg-soundtrack",
+]
+dependencies = [
+    "numpy>=1.23",
+    "scipy>=1.9",
+    "soundfile>=0.12",
+    "matplotlib>=3.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/loudest/angelic-concerto"
+Repository = "https://github.com/loudest/angelic-concerto"
+"Reference Sample" = "https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree"
+
+[project.scripts]
+angelic-concerto = "angelic_concerto.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

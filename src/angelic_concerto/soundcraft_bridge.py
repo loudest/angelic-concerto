@@ -1,0 +1,314 @@
+"""ArtCraft SoundCraft headless-audio TCP JSON-RPC automation bridge & mastering console."""
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import time
+
+DEFAULT_SOUNDCRAFT_BIN = "/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft"
+DEFAULT_SOUNDCRAFT_APP = "/Applications/Artcraft/SoundCraft.app"
+
+DEFAULT_BUS_CONFIGS = [
+    {"name": "Solo Piano Bus",  "label": "Concert Grand Piano Bus",     "color": [118, 186, 248], "fader_db": -1.0, "saturate": True,  "subharmonic": False},
+    {"name": "Mana Magic Bus",  "label": "Mana Magic Ensemble Bus",     "color": [86, 208, 168],  "fader_db": -2.4, "saturate": False, "subharmonic": False},
+    {"name": "High Strings Bus","label": "High Strings Bus",            "color": [212, 162, 52],  "fader_db": -3.2, "saturate": False, "subharmonic": False},
+    {"name": "Low Strings Bus", "label": "Low Strings Bus",             "color": [174, 104, 38],  "fader_db": -3.6, "saturate": False, "subharmonic": True},
+    {"name": "Woodwinds Bus",   "label": "Woodwinds Bus",               "color": [58, 168, 138],  "fader_db": -3.4, "saturate": False, "subharmonic": False},
+    {"name": "Grand Brass Bus", "label": "Grand Brass Bus",             "color": [214, 148, 36],  "fader_db": -3.0, "saturate": True,  "subharmonic": False},
+    {"name": "Organ Choir Bus", "label": "Organ & 80-Voice Choir Bus",  "color": [176, 92, 216],  "fader_db": -3.0, "saturate": False, "subharmonic": False},
+    {"name": "Percussion Bus",  "label": "Percussion Bus",              "color": [176, 48, 58],   "fader_db": -2.4, "saturate": True,  "subharmonic": True},
+]
+
+
+class SoundCraftClient:
+    """Line-delimited JSON TCP RPC client for ArtCraft SoundCraft (`--control 0`)."""
+
+    def __init__(self, port: int, timeout: float = 600.0):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.buf = b""
+        self.req_id = 0
+
+    def cmd(self, command: str, params=None, check: bool = True):
+        self.req_id += 1
+        req = {
+            "id": self.req_id,
+            "method": "engine.execute",
+            "params": {"command": command, "params": params or {}},
+        }
+        self.s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        while b"\n" not in self.buf:
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise RuntimeError(f"SoundCraft closed socket during {command}")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        resp = json.loads(line.decode("utf-8"))
+        if check and not resp.get("ok"):
+            raise RuntimeError(f"SoundCraft command failed: {command} {params} -> {resp}")
+        return resp.get("result")
+
+    def close(self):
+        try:
+            self.s.close()
+        except Exception:
+            pass
+
+
+def launch_soundcraft_headless(soundcraft_bin: str = None):
+    bin_path = soundcraft_bin or os.environ.get("ANGELIC_SOUNDCRAFT_BIN") or DEFAULT_SOUNDCRAFT_BIN
+    if not os.path.isfile(bin_path):
+        raise FileNotFoundError(
+            f"ArtCraft SoundCraft binary not found at {bin_path}. "
+            "Set ANGELIC_SOUNDCRAFT_BIN or pass --soundcraft-bin."
+        )
+    proc = subprocess.Popen(
+        [bin_path, "--no-audio", "--control", "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    port = None
+    deadline = time.time() + 30.0
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                raise RuntimeError(f"SoundCraft exited prematurely with code {proc.returncode}")
+            time.sleep(0.05)
+            continue
+        m = re.search(r"SOUNDCRAFT_CONTROL_PORT=(\d+)", line)
+        if m:
+            port = int(m.group(1))
+            break
+    if port is None:
+        proc.terminate()
+        raise RuntimeError("Timed out waiting for SOUNDCRAFT_CONTROL_PORT")
+    return proc, port
+
+
+def open_session_in_soundcraft(session_path: str, app_path: str = DEFAULT_SOUNDCRAFT_APP):
+    """
+    Launch ArtCraft SoundCraft GUI with a .scraft session cleanly on macOS.
+    Always passes the session path via `--args` to avoid SoundCraft's winit AppleEvent error.
+    """
+    subprocess.run(["open", "-n", "-a", app_path, "--args", os.path.abspath(session_path)], check=True)
+
+
+def encode_mp3(wav_path: str, mp3_path: str, metadata: dict = None, bitrate: str = "320k"):
+    """Encode a 48 kHz master WAV to 320 kbps tagged MP3 via ffmpeg."""
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not os.path.isfile(ffmpeg):
+        raise FileNotFoundError("ffmpeg not found on PATH or /opt/homebrew/bin/ffmpeg")
+    cmd = [ffmpeg, "-y", "-i", wav_path, "-codec:a", "libmp3lame", "-b:a", bitrate]
+    for k, v in (metadata or {}).items():
+        if v:
+            cmd.extend(["-metadata", f"{k}={v}"])
+    cmd.append(mp3_path)
+    subprocess.run(cmd, check=True)
+    return mp3_path
+
+
+def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: str,
+                             bounce_wav_path: str, soundcraft_bin: str = None,
+                             clear_cached_audio_files: bool = False):
+    """Build full multi-bus SoundCraft console, verify audio_health, save .scraft, and bounce 48k/24b WAV."""
+    t0 = time.time()
+    with open(score_json_path, "r") as f:
+        spec = json.load(f)
+
+    sr = int(spec["sample_rate"])
+    total_samples = int(spec["total_samples"])
+    total_seconds = float(spec.get("total_seconds", total_samples / sr))
+
+    def sec_samp(sec):
+        return int(round(sec * sr))
+
+    os.makedirs(os.path.dirname(os.path.abspath(session_path)), exist_ok=True)
+    if clear_cached_audio_files:
+        af_dir = os.path.join(os.path.dirname(os.path.abspath(session_path)), "Audio Files")
+        if os.path.isdir(af_dir):
+            shutil.rmtree(af_dir)
+
+    proc, port = launch_soundcraft_headless(soundcraft_bin)
+    sc = None
+    try:
+        sc = SoundCraftClient(port)
+        print(f"Connected to SoundCraft control server on 127.0.0.1:{port}")
+
+        sc.cmd("session.new", {
+            "name": spec.get("title", "Angelic Concerto Symphony"),
+            "sample_rate": sr,
+            "bit_depth": 24,
+            "template": "blank",
+        })
+        sc.cmd("event.meter", {"numerator": 4, "denominator": 4, "at": 0})
+
+        # Multi-tempo conductor map
+        last_bpm = None
+        for seg in spec.get("segments", []):
+            bpm = float(seg["bpm"])
+            if bpm != last_bpm:
+                sc.cmd("event.tempo", {"bpm": bpm, "at": sec_samp(seg["start_sec"])})
+                last_bpm = bpm
+
+        for kc in spec.get("key_changes", []):
+            sc.cmd("event.add_key_change", {"key": kc["key"], "at": sec_samp(kc["sec"])})
+
+        for mk in spec.get("markers", []):
+            sc.cmd("markers.add", {"name": mk["name"], "at": sec_samp(mk["sec"])})
+
+        # Buses
+        bus_configs = spec.get("bus_configs") or DEFAULT_BUS_CONFIGS
+        used_buses = set(t.get("bus", "High Strings Bus") for t in spec["tracks"])
+        active_buses = [b for b in bus_configs if b["name"] in used_buses]
+        for b in active_buses:
+            sc.cmd("mix.new_bus", {"name": b["name"], "format": "stereo"})
+        sc.cmd("mix.new_bus", {"name": "Suntory Grand Hall Bus", "format": "stereo"})
+        sc.cmd("mix.new_bus", {"name": "Mana Crystal Echo Bus", "format": "stereo"})
+
+        def make_track(kind, name, color):
+            tid = sc.cmd("track.new", {"kind": kind, "format": "stereo", "name": name})["tracks"][0]
+            sc.cmd("track.color", {"tracks": [tid], "color": color})
+            return tid
+
+        # Audio tracks
+        track_ids = []
+        bus_members = {}
+        for tcfg in spec["tracks"]:
+            tid = make_track("audio", tcfg.get("display_name", tcfg["filename"]), tcfg.get("color", [200, 200, 220]))
+            track_ids.append((tid, tcfg))
+            bus_members.setdefault(tcfg.get("bus", "High Strings Bus"), []).append(tid)
+
+        # Aux buses & Master
+        bus_tids = {}
+        for b in active_buses:
+            btid = make_track("aux", b["label"], b["color"])
+            sc.cmd("track.input", {"tracks": [btid], "input": b["name"]})
+            bus_tids[b["name"]] = (btid, b)
+
+        t_rv = make_track("aux", "Suntory Grand Hall Verb", [148, 108, 226])
+        sc.cmd("track.input", {"tracks": [t_rv], "input": "Suntory Grand Hall Bus"})
+        t_dl = make_track("aux", "Mana Crystal Echo Aux", [74, 200, 232])
+        sc.cmd("track.input", {"tracks": [t_dl], "input": "Mana Crystal Echo Bus"})
+        t_mast = make_track("master", "Master", [228, 232, 242])
+
+        for bname, members in bus_members.items():
+            sc.cmd("track.output", {"tracks": members, "output": bname})
+
+        # Import stems & apply channel strips
+        for tid, tcfg in track_ids:
+            fpath = os.path.join(stem_dir, tcfg["filename"])
+            if not os.path.isfile(fpath):
+                raise FileNotFoundError(f"Missing stem: {fpath}")
+            sc.cmd("file.import_audio", {"path": fpath, "track": tid, "at": 0, "new_tracks": False})
+            if tcfg.get("eq_params"):
+                sc.cmd("mix.insert", {"track": tid, "slot": "a", "plugin": "eq_7band", "params": tcfg["eq_params"]})
+            if tcfg.get("use_compressor"):
+                sc.cmd("mix.insert", {"track": tid, "slot": "b", "plugin": "compressor", "params": {
+                    "threshold": -18.5, "ratio": 2.0, "attack": 22.0, "release": 150.0, "makeup": 1.0,
+                }})
+            sc.cmd("mix.send", {"track": tid, "slot": "a", "bus": "Suntory Grand Hall Bus", "level_db": float(tcfg.get("hall_send_db", -7.5))})
+            if tcfg.get("echo_send_db") is not None:
+                sc.cmd("mix.send", {"track": tid, "slot": "b", "bus": "Mana Crystal Echo Bus", "level_db": float(tcfg["echo_send_db"])})
+            sc.cmd("mix.volume", {"tracks": [tid], "db": float(tcfg.get("fader_db", 0.0))})
+
+        # Bus glue + subharmonic cinema weight
+        for _, (btid, bcfg) in bus_tids.items():
+            sc.cmd("mix.insert", {"track": btid, "slot": "a", "plugin": "compressor", "params": {
+                "threshold": -16.0, "ratio": 1.9, "attack": 26.0, "release": 155.0, "makeup": 0.5,
+            }})
+            if bcfg.get("saturate"):
+                sc.cmd("mix.insert", {"track": btid, "slot": "b", "plugin": "saturator", "params": {
+                    "drive": 0.9, "tone": 16000.0, "mix": 10.0, "output": -0.2,
+                }})
+            if bcfg.get("subharmonic"):
+                sc.cmd("mix.insert", {"track": btid, "slot": "c", "plugin": "subharmonic", "params": {"mix": 20.0}})
+            sc.cmd("mix.volume", {"tracks": [btid], "db": float(bcfg.get("fader_db", -3.0))})
+
+        # Concert Hall Reverb & Crystal Echo Auxes
+        sc.cmd("mix.insert", {"track": t_rv, "slot": "a", "plugin": "plate_reverb", "params": {
+            "mix": 100.0, "pre_delay": 34.0, "decay": 3.0, "size": 95.0,
+            "damping": 7600.0, "diffusion": 92.0, "width": 100.0, "low_cut": 200.0,
+        }})
+        sc.cmd("mix.volume", {"tracks": [t_rv], "db": -5.2})
+
+        sc.cmd("mix.insert", {"track": t_dl, "slot": "a", "plugin": "mod_delay", "params": {
+            "time": 375.0, "feedback": 22.0, "mix": 100.0, "mod_rate": 0.28, "mod_depth": 8.0, "lpf": 6400.0,
+        }})
+        sc.cmd("mix.insert", {"track": t_dl, "slot": "b", "plugin": "eq_7band", "params": {
+            "hpf_on": 1.0, "hpf_freq": 360.0, "hpf_slope": 2.0,
+        }})
+        sc.cmd("mix.volume", {"tracks": [t_dl], "db": -8.5})
+
+        # 5-Stage True-Peak-Safe Symphonic Cinema Mastering Chain
+        sc.cmd("mix.insert", {"track": t_mast, "slot": "a", "plugin": "eq_7band", "params": {
+            "hpf_on": 1.0, "hpf_freq": 26.0, "hpf_slope": 3.0,
+            "low_shelf_freq": 68.0, "low_shelf_gain": 2.5,
+            "low_mid_freq": 270.0, "low_mid_gain": -1.5, "low_mid_q": 1.0,
+            "high_mid_freq": 3500.0, "high_mid_gain": 0.8, "high_mid_q": 0.9,
+            "high_shelf_freq": 10000.0, "high_shelf_gain": 2.5,
+        }})
+        sc.cmd("mix.insert", {"track": t_mast, "slot": "b", "plugin": "compressor", "params": {
+            "threshold": -14.0, "ratio": 1.9, "attack": 30.0, "release": 150.0,
+            "knee": 6.0, "sc_hpf_on": 1.0, "sc_hpf_freq": 100.0, "makeup": 1.0,
+        }})
+        sc.cmd("mix.insert", {"track": t_mast, "slot": "c", "plugin": "saturator", "params": {
+            "drive": 1.0, "tone": 16000.0, "mix": 12.0, "output": -0.2,
+        }})
+        sc.cmd("mix.insert", {"track": t_mast, "slot": "d", "plugin": "compressor", "params": {
+            "threshold": -3.5, "ratio": 20.0, "attack": 0.4, "release": 85.0,
+            "knee": 3.5, "limiter": 1.0, "lookahead": 4.0, "makeup": 0.0,
+        }})
+        sc.cmd("mix.insert", {"track": t_mast, "slot": "e", "plugin": "maximizer", "params": {
+            "threshold": -0.5, "ceiling": -1.7, "release": 95.0,
+        }})
+        sc.cmd("mix.volume", {"tracks": [t_mast], "db": 0.0})
+
+        # Smooth automated sunset fade over final 5.5s
+        sc.cmd("mix.automation_mode", {"tracks": [t_mast], "mode": "read"})
+        fade_pts = [
+            (0.0, 0.0),
+            (max(0.0, total_seconds - 5.5), 0.0),
+            (max(0.0, total_seconds - 3.2), -3.5),
+            (max(0.0, total_seconds - 1.6), -12.0),
+            (max(0.0, total_seconds - 0.6), -32.0),
+            (total_seconds, -60.0),
+        ]
+        for sec, val in fade_pts:
+            sc.cmd("automation.set_point", {"track": t_mast, "param": "volume", "at": sec_samp(sec), "value": float(val)})
+
+        save_res = sc.cmd("session.save_as", {"path": os.path.abspath(session_path), "replace": True})
+        health = sc.cmd("session.audio_health", {})
+        print("Saved SoundCraft session:", save_res)
+        print("Session audio health:", json.dumps(health, indent=2))
+
+        bounce_res = sc.cmd("file.bounce_mix", {
+            "path": os.path.abspath(bounce_wav_path),
+            "format": "wav",
+            "bit_depth": 24,
+            "start": 0,
+            "end": total_samples,
+            "source": "main",
+            "normalize": False,
+            "dither": True,
+            "fold_down": "stereo",
+        })
+        print(f"Bounce complete ({time.time() - t0:.1f}s total):", json.dumps(bounce_res, indent=2))
+        sc.cmd("app.quit", {}, check=False)
+        return {"save": save_res, "health": health, "bounce": bounce_res}
+    finally:
+        if sc is not None:
+            sc.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
