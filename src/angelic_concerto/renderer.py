@@ -1,4 +1,4 @@
-"""Multi-threaded native C++20 SFZ rendering bridge + 5-tier hall acoustics."""
+"""Multi-threaded native C++20 / Rust SFZ rendering bridge + 5-tier hall acoustics."""
 
 import concurrent.futures
 import ctypes
@@ -102,28 +102,64 @@ class VoiceEventC(ctypes.Structure):
     ]
 
 
-_LIB = None
+_LIBS: Dict[str, ctypes.CDLL] = {}
+_LIB_PATHS: Dict[str, str] = {}
+
+VALID_ENGINE_BACKENDS = ("auto", "cpp", "cpp20", "rust")
 
 
-def _find_native_lib() -> str:
+def _normalize_backend(backend: Optional[str] = None) -> str:
+    raw = backend if backend is not None else os.environ.get("ANGELIC_ENGINE_BACKEND", "auto")
+    norm = (raw or "auto").strip().lower()
+    if norm == "cpp20":
+        return "cpp"
+    if norm not in ("auto", "cpp", "rust"):
+        raise ValueError(f"Unsupported engine backend '{raw}'. Expected one of: auto, cpp, rust.")
+    return norm
+
+
+def _find_native_lib(backend: Optional[str] = None) -> str:
     ext = "dylib" if platform.system() == "Darwin" else "so"
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        os.path.join(pkg_dir, "_native", f"liborchestra_engine.{ext}"),
-        os.path.abspath(os.path.join(pkg_dir, "..", "..", "engine", f"liborchestra_engine.{ext}")),
+    native_dir = os.path.join(pkg_dir, "_native")
+    repo_engine_dir = os.path.abspath(os.path.join(pkg_dir, "..", "..", "engine"))
+    norm = _normalize_backend(backend)
+
+    cpp_candidates = [
+        os.path.join(native_dir, f"liborchestra_engine_cpp.{ext}"),
+        os.path.join(native_dir, f"liborchestra_engine.{ext}"),
+        os.path.join(repo_engine_dir, f"liborchestra_engine_cpp.{ext}"),
+        os.path.join(repo_engine_dir, f"liborchestra_engine.{ext}"),
     ]
+    rust_candidates = [
+        os.path.join(native_dir, f"liborchestra_engine_rust.{ext}"),
+        os.path.join(repo_engine_dir, "rust", "target", "release", f"liborchestra_engine_rust.{ext}"),
+    ]
+
+    if norm == "rust":
+        candidates = rust_candidates
+        hint = "bash engine/build_engine.sh --backend rust"
+    elif norm == "cpp":
+        candidates = cpp_candidates
+        hint = "bash engine/build_engine.sh --backend cpp"
+    else:
+        candidates = cpp_candidates + rust_candidates
+        hint = "bash engine/build_engine.sh"
+
     for c in candidates:
         if os.path.isfile(c):
             return c
     raise FileNotFoundError(
-        f"Native C++ engine not found ({candidates[0]}). Run `bash engine/build_engine.sh` first."
+        f"Native {norm} DSP engine not found ({candidates[0]}). Run `{hint}` first."
     )
 
 
-def get_native_lib():
-    global _LIB
-    if _LIB is None:
-        lib = ctypes.CDLL(_find_native_lib())
+def get_native_lib(backend: Optional[str] = None):
+    """Load and cache the native SFZ DSP shared library for `backend` (`auto`, `cpp`, or `rust`)."""
+    norm = _normalize_backend(backend)
+    path = _find_native_lib(norm)
+    if path not in _LIBS:
+        lib = ctypes.CDLL(path)
         lib.render_sfz_track.argtypes = [
             ctypes.POINTER(SampleBufC), ctypes.c_int32,
             ctypes.POINTER(RegionDescC), ctypes.c_int32,
@@ -135,8 +171,33 @@ def get_native_lib():
         if hasattr(lib, "engine_cpp_standard"):
             lib.engine_cpp_standard.argtypes = []
             lib.engine_cpp_standard.restype = ctypes.c_int32
-        _LIB = lib
-    return _LIB
+        if hasattr(lib, "engine_backend_id"):
+            lib.engine_backend_id.argtypes = []
+            lib.engine_backend_id.restype = ctypes.c_int32
+        if hasattr(lib, "engine_backend_name"):
+            lib.engine_backend_name.argtypes = []
+            lib.engine_backend_name.restype = ctypes.c_char_p
+        _LIBS[path] = lib
+        _LIB_PATHS[path] = path
+    return _LIBS[path]
+
+
+def get_engine_backend_info(backend: Optional[str] = None) -> Dict[str, Optional[object]]:
+    """Return metadata describing the active native SFZ DSP engine backend."""
+    path = _find_native_lib(backend)
+    lib = get_native_lib(backend)
+    b_id = int(lib.engine_backend_id()) if hasattr(lib, "engine_backend_id") else 1
+    if hasattr(lib, "engine_backend_name"):
+        b_name = lib.engine_backend_name().decode("utf-8")
+    else:
+        b_name = "rust" if "rust" in os.path.basename(path).lower() else "cpp20"
+    cpp_std = int(lib.engine_cpp_standard()) if hasattr(lib, "engine_cpp_standard") else None
+    return {
+        "backend": b_name,
+        "backend_id": b_id,
+        "path": os.path.abspath(path),
+        "cpp_standard": cpp_std,
+    }
 
 
 def resolve_sso_dir(explicit_dir: str = None) -> str:
@@ -169,10 +230,11 @@ def build_cc_curve(cc_points, total_frames: int, default_val: float = 96.0) -> n
     return np.clip(interp, 0.0, 127.0).astype(np.float32)
 
 
-def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_irs: dict, sso_dir: str):
-    """Render one multi-desk symphonic stem via C++ engine + 5-tier concert hall convolution."""
+def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_irs: dict, sso_dir: str,
+                     backend: Optional[str] = None):
+    """Render one multi-desk symphonic stem via native C++20/Rust engine + 5-tier concert hall convolution."""
     t0 = time.time()
-    lib = get_native_lib()
+    lib = get_native_lib(backend=backend)
     fname = tcfg["filename"]
 
     all_regions = []
@@ -356,7 +418,7 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
 
 def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
-                 only_tracks=None, max_workers: int = 8):
+                 only_tracks=None, max_workers: int = 8, backend: Optional[str] = None):
     """Render all (or selected) tracks in a score JSON into 48 kHz / 24-bit stereo stems."""
     t_all = time.time()
     with open(score_json_path, "r") as f:
@@ -373,13 +435,14 @@ def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
         allow = set(only_tracks)
         tracks = [t for t in tracks if t["filename"] in allow]
 
+    binfo = get_engine_backend_info(backend=backend)
     hall_irs = build_concert_hall_irs(sr)
     workers = min(max_workers, os.cpu_count() or 4, max(1, len(tracks)))
-    print(f"Rendering {len(tracks)} real symphonic stems ({workers} threads, {total_frames/sr:.1f}s @ {sr} Hz)...")
+    print(f"Rendering {len(tracks)} real symphonic stems via [{binfo['backend']}] ({workers} threads, {total_frames/sr:.1f}s @ {sr} Hz)...")
 
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(render_one_track, t, total_frames, sr, stem_dir, hall_irs, sso_root) for t in tracks]
+        futs = [ex.submit(render_one_track, t, total_frames, sr, stem_dir, hall_irs, sso_root, backend) for t in tracks]
         for fut in concurrent.futures.as_completed(futs):
             fname, pdb, rdb, dt = fut.result()
             results.append((fname, pdb, rdb, dt))

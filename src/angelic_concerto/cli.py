@@ -39,7 +39,8 @@ def main(argv=None):
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("build-engine", help="Compile the native C++20 multi-desk SFZ DSP engine.")
+    p_bld = sub.add_parser("build-engine", help="Compile the native C++20 and/or Rust multi-desk SFZ DSP engine.")
+    p_bld.add_argument("--backend", default="auto", choices=["auto", "cpp", "rust", "all"], help="Native DSP engine backend to compile (default: auto builds available toolchains).")
 
     p_setup = sub.add_parser("setup-sso", help="Download Sonatina Symphonic Orchestra (CC/open WAV/SFZ library).")
     p_setup.add_argument("--dir", default=None, help="Target sample directory (default: ./samples/sso).")
@@ -48,12 +49,13 @@ def main(argv=None):
     p_comp.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or path to Python script.")
     p_comp.add_argument("--out", required=True, help="Output score JSON path.")
 
-    p_ren = sub.add_parser("render", help="Render all orchestral stems via the native C++ SFZ engine + 5-tier hall IR.")
+    p_ren = sub.add_parser("render", help="Render all orchestral stems via the native C++20/Rust SFZ engine + 5-tier hall IR.")
     p_ren.add_argument("--score", required=True, help="Input score JSON path.")
     p_ren.add_argument("--out-dir", required=True, help="Output directory for 48 kHz / 24-bit WAV stems.")
     p_ren.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_ren.add_argument("--only", nargs="*", default=None, help="Optional subset of stem filenames to re-render.")
     p_ren.add_argument("--workers", type=int, default=8, help="Parallel CPU render threads.")
+    p_ren.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (or set ANGELIC_ENGINE_BACKEND=rust|cpp).")
 
     p_mix = sub.add_parser("mix", help="Assemble multi-bus console in ArtCraft SoundCraft and bounce 48k/24b master.")
     p_mix.add_argument("--score", required=True, help="Input score JSON path.")
@@ -102,6 +104,7 @@ def main(argv=None):
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
+    p_run.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (cpp or rust).")
     p_run.add_argument("--sheet-music", action="store_true", help="Also export MusicXML, MXL, PDF, and MIDI sheet music.")
     p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
@@ -113,6 +116,7 @@ def main(argv=None):
     p_ag.add_argument("--out-dir", default="output/maestro_session", help="Output directory for blueprint, score, stems, master & QC.")
     p_ag.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_ag.add_argument("--soundcraft-bin", default=None, help="Override ArtCraft SoundCraft binary path.")
+    p_ag.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (cpp or rust).")
     p_ag.add_argument("--plan-only", action="store_true", help="Stop after planning, validating, and compiling score.json.")
     p_ag.add_argument("--skip-mix", action="store_true", help="Render stems but skip ArtCraft SoundCraft mixing.")
     p_ag.add_argument("--sheet-music", action="store_true", help="Export MusicXML, MXL, PDF, and MIDI sheet music alongside the score.")
@@ -122,7 +126,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.command == "build-engine":
-        subprocess.run(["bash", os.path.join(_repo_root(), "engine", "build_engine.sh")], check=True)
+        subprocess.run(["bash", os.path.join(_repo_root(), "engine", "build_engine.sh"), "--backend", args.backend], check=True)
     elif args.command == "setup-sso":
         cmd = ["bash", os.path.join(_repo_root(), "scripts", "setup_samples.sh")]
         if args.dir:
@@ -132,7 +136,7 @@ def main(argv=None):
         mod = _load_preset_module(args.preset)
         mod.compose(args.out)
     elif args.command == "render":
-        render_score(args.score, out_dir=args.out_dir, sso_dir=args.sso_dir, only_tracks=args.only, max_workers=args.workers)
+        render_score(args.score, out_dir=args.out_dir, sso_dir=args.sso_dir, only_tracks=args.only, max_workers=args.workers, backend=args.backend)
     elif args.command == "mix":
         build_and_bounce_session(args.score, args.stems, args.session, args.wav, soundcraft_bin=args.soundcraft_bin)
         if args.mp3:
@@ -185,7 +189,7 @@ def main(argv=None):
         spec = mod.compose(score_p)
         if args.sheet_music:
             export_sheet_music(score_p, out_dir=os.path.join(out, "sheet_music"))
-        render_score(score_p, out_dir=stems_p, sso_dir=args.sso_dir)
+        render_score(score_p, out_dir=stems_p, sso_dir=args.sso_dir, backend=args.backend)
         build_and_bounce_session(score_p, stems_p, scraft_p, wav_p, clear_cached_audio_files=True)
         analyze_master(wav_p, score_json_path=score_p, out_png=png_p)
         encode_mp3(wav_p, mp3_p, metadata=spec.get("metadata"))
@@ -198,6 +202,7 @@ def main(argv=None):
             base_url=args.base_url,
             sso_dir=args.sso_dir,
             soundcraft_bin=args.soundcraft_bin,
+            engine_backend=args.backend,
         )
         report = maestro.run(
             brief=args.brief,

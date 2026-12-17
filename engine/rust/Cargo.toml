@@ -1,0 +1,16 @@
+[package]
+name = "orchestra_engine_rust"
+version = "0.3.2"
+edition = "2021"
+license = "Apache-2.0"
+description = "Memory-safe native Rust multi-desk symphonic SFZ DSP engine for Angelic Concerto (ABI-compatible drop-in option for C++20 engine)"
+
+[lib]
+name = "orchestra_engine_rust"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

@@ -217,10 +217,11 @@ class AngelicMaestroAgent:
 
     def __init__(self, provider: str = "local", model: Optional[str] = None,
                  base_url: Optional[str] = None, sso_dir: Optional[str] = None,
-                 soundcraft_bin: Optional[str] = None):
+                 soundcraft_bin: Optional[str] = None, engine_backend: Optional[str] = None):
         self.llm = LLMClient(provider=provider, model=model, base_url=base_url)
         self.sso_dir = sso_dir
         self.soundcraft_bin = soundcraft_bin
+        self.engine_backend = engine_backend
         self.skill_context = load_skill_context()
 
     def plan_blueprint(self, brief: str, max_retries: int = 2) -> dict:
@@ -278,9 +279,12 @@ class AngelicMaestroAgent:
             self._write_maestro_notes(out, bp, report)
             return report
 
-        # 3. Render Real Studio Stems via Native C++20 Engine + 5-Tier Concert Hall IR
+        # 3. Render Real Studio Stems via Native C++20 / Rust Engine + 5-Tier Concert Hall IR
         stems_dir = os.path.join(out, "stems")
-        render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir)
+        if self.engine_backend:
+            render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir, backend=self.engine_backend)
+        else:
+            render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir)
         report["stems_dir"] = stems_dir
 
         if not mix_soundcraft:

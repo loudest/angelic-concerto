@@ -1,7 +1,7 @@
 {
   "name": "angelic-concerto",
   "displayName": "Angelic Concerto",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -25,7 +25,7 @@ from angelic_concerto.composer import (
     write_score_project,
 )
 from angelic_concerto.qc import analyze_master, analyze_stem_separation
-from angelic_concerto.renderer import get_native_lib, render_one_track
+from angelic_concerto.renderer import get_engine_backend_info, get_native_lib, render_one_track
 from angelic_concerto.sfz_parser import parse_note, parse_sfz
 from angelic_concerto.sheet_music import (
     MEASURE_DIVS,
@@ -64,8 +64,11 @@ class TestAngelicConcertoHarness(unittest.TestCase):
 
     def test_sfz_parser_and_native_cpp_render_and_qc(self):
         """End-to-end integration test: synthetic SFZ + WAV -> C++20 multi-desk render -> 5-tier IR -> QC."""
-        lib = get_native_lib()
+        lib = get_native_lib(backend="cpp")
         self.assertGreaterEqual(lib.engine_cpp_standard(), 202002)
+        cinfo = get_engine_backend_info(backend="cpp")
+        self.assertEqual(cinfo["backend"], "cpp20")
+        self.assertEqual(cinfo["backend_id"], 1)
         with tempfile.TemporaryDirectory() as tmp:
             sr = 48000
             t = np.arange(sr, dtype=np.float32) / float(sr)
@@ -120,6 +123,70 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             self.assertEqual(stats["clips"], 0)
             self.assertFalse(stats["has_nan"])
             self.assertTrue(os.path.isfile(qc_png))
+
+    def test_rust_backend_option_and_cpp20_audio_parity(self):
+        """Verify optional Rust DSP backend loads, honors ANGELIC_ENGINE_BACKEND, and matches C++20 audio."""
+        try:
+            rinfo = get_engine_backend_info(backend="rust")
+        except FileNotFoundError:
+            self.skipTest("Optional Rust engine not built on this machine")
+        self.assertEqual(rinfo["backend"], "rust")
+        self.assertEqual(rinfo["backend_id"], 2)
+
+        with mock.patch.dict(os.environ, {"ANGELIC_ENGINE_BACKEND": "rust"}):
+            env_info = get_engine_backend_info()
+            self.assertEqual(env_info["backend"], "rust")
+            self.assertEqual(env_info["backend_id"], 2)
+
+        with self.assertRaises(ValueError):
+            get_native_lib(backend="fortran")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sr = 48000
+            t = np.arange(sr, dtype=np.float32) / float(sr)
+            tone = 0.45 * np.sin(2.0 * math.pi * 440.0 * t).astype(np.float32)
+            env = np.minimum(1.0, t / 0.02) * np.exp(-1.2 * t)
+            stereo = np.stack([tone * env, tone * env * 0.96], axis=1)
+            wav_sample = os.path.join(tmp, "a4.wav")
+            sf.write(wav_sample, stereo, sr, subtype="PCM_16")
+
+            sfz_path = os.path.join(tmp, "test_rust_parity.sfz")
+            with open(sfz_path, "w") as f:
+                f.write(
+                    "<control> set_cc1=105\n"
+                    "<group> ampeg_attack=0.012 ampeg_release=0.22 cutoff=5200 fil_type=lpf_2p\n"
+                    "<region> sample=a4.wav lokey=a3 hikey=a5 pitch_keycenter=a4 loop_mode=loop_continuous\n"
+                )
+
+            cm = ConductorMap([("Parity Mvt", 0, 2, 120.0, 0.0)], sample_rate=sr)
+            tr = OrchTrack(
+                cm, "parity_stem.wav", [sfz_path], (48, 84),
+                desks=3, pan=-0.18, pan_spread=0.14, vib_depth=11.0, hall_tier="front_strings", target_db=-4.0,
+            )
+            tr.note(69, 0.0, 1.4, 108)
+            tr.note(72, 1.5, 1.4, 96)
+            tr.swell(0.0, 4.0, 64, 122, 82)
+
+            irs = build_concert_hall_irs(sr)
+            cpp_dir = os.path.join(tmp, "cpp_out")
+            rust_dir = os.path.join(tmp, "rust_out")
+            os.makedirs(cpp_dir, exist_ok=True)
+            os.makedirs(rust_dir, exist_ok=True)
+
+            _, cpp_pk, cpp_rms, _ = render_one_track(tr.to_dict(), cm.total_samples, sr, cpp_dir, irs, tmp, backend="cpp")
+            _, rust_pk, rust_rms, _ = render_one_track(tr.to_dict(), cm.total_samples, sr, rust_dir, irs, tmp, backend="rust")
+
+            cpp_wav, _ = sf.read(os.path.join(cpp_dir, "parity_stem.wav"), dtype="float32")
+            rust_wav, _ = sf.read(os.path.join(rust_dir, "parity_stem.wav"), dtype="float32")
+            self.assertEqual(cpp_wav.shape, rust_wav.shape)
+            self.assertAlmostEqual(cpp_pk, rust_pk, delta=0.01)
+            self.assertAlmostEqual(cpp_rms, rust_rms, delta=0.01)
+
+            diff = np.abs(cpp_wav - rust_wav)
+            max_diff = float(np.max(diff))
+            rms_diff = float(np.sqrt(np.mean(diff ** 2)))
+            self.assertLess(max_diff, 1e-4, f"Rust vs C++20 max sample diff too high: {max_diff}")
+            self.assertLess(rms_diff, 1e-5, f"Rust vs C++20 RMS diff too high: {rms_diff}")
 
     def test_chronicles_preset_generation(self):
         """Verify flagship 7:00.000 Chronicles of the Mana Tree preset generates 38 valid tracks."""

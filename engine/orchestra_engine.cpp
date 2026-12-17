@@ -169,6 +169,14 @@ int32_t engine_cpp_standard() {
     return static_cast<int32_t>(__cplusplus);
 }
 
+int32_t engine_backend_id() {
+    return 1;
+}
+
+const char* engine_backend_name() {
+    return "cpp20";
+}
+
 void render_sfz_track(
     const SampleBuf* samples,
     int32_t num_samples,

@@ -14,6 +14,8 @@ venv/
 engine/*.dylib
 engine/*.so
 engine/*.dll
+engine/rust/target/
+engine/rust/Cargo.lock
 src/angelic_concerto/_native/*.dylib
 src/angelic_concerto/_native/*.so
 src/angelic_concerto/_native/*.dll

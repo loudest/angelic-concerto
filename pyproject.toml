@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "angelic-concerto"
-version = "0.3.1"
+version = "0.3.2"
 description = "An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces."
 readme = "README.md"
 license = { file = "LICENSE" }
