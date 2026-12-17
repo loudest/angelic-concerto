@@ -153,6 +153,17 @@ angelic-concerto mix     --score output/score.json --stems output/stems \
 angelic-concerto qc      --wav output/master_48k24b.wav --score output/score.json --png output/master_qc.png
 ```
 
+### Native DSP Engine Backends (`Rust > Go > C++20`)
+Angelic Concerto includes three zero-dependency, ABI-identical native SFZ DSP backends (`engine/rust`, `engine/go`, and `engine/orchestra_engine.cpp`). In default `auto` mode, runtime selection strictly prefers **Rust > Go > C++20**, or you can select any backend explicitly via `--backend rust|go|cpp` or `ANGELIC_ENGINE_BACKEND=rust|go|cpp`:
+
+| Priority | Backend | Source | Build Command | Native Test Command |
+| :---: | :--- | :--- | :--- | :--- |
+| **1st** | **Rust** (`rust`, `rs`) | [`engine/rust/src/lib.rs`](engine/rust/src/lib.rs) | `make build-engine-rust` | `make test-rust` |
+| **2nd** | **Go / Golang** (`go`, `golang`) | [`engine/go/dsp.go`](engine/go/dsp.go) | `make build-engine-go` | `make test-go` |
+| **3rd** | **C++20** (`cpp`, `cpp20`) | [`engine/orchestra_engine.cpp`](engine/orchestra_engine.cpp) | `make build-engine-cpp` | `make test` |
+
+See [Native DSP Engines (Rust, Go, C++20)](docs/NATIVE_ENGINES.md) for full ABI, build, and runtime selection details.
+
 ### Sheet Music Export (MusicXML, MXL, Engraved PDF, MIDI)
 Export any compiled `score.json` into printable and editable orchestral sheet music, including custom PDF page sizes (`letter`, `a4`, `a4-landscape`, `a3`, `tabloid`, `concert`, `conductor`, `ipad`, or custom `WxH` in inches/mm/cm/pt):
 ```bash
@@ -210,15 +221,18 @@ To use the agent and skills in your workspace, open this repository directly or 
 ## Running Tests
 
 ```bash
-make test
+make test       # Build available engines + run full Python integration & 3-way parity suite
+make test-rust  # Run native Rust DSP crate unit tests (cargo test)
+make test-go    # Run native Go DSP package unit tests (go test)
 ```
 
-Runs the full automated unit & integration suite (`tests/test_harness.py`), verifying C++ engine compilation, SFZ parsing (`#define`, `#include`, note names, loop regions), native C++ ctypes rendering on synthetic WAV fixtures, 5-tier concert hall IR convolution, both flagship presets (`chronicles_of_the_mana_tree` `420.000 s` & `aeterna_fantasia_ff200` `240.000 s`), declarative blueprint validation & compilation, QC gate self-critique, and the closed-loop `AngelicMaestroAgent` + CLI harness.
+Runs the full automated unit & integration suite (`tests/test_harness.py`), verifying native Rust, Go, and C++20 engine compilation, automatic `Rust > Go > C++20` backend priority, 3-way Rust vs Go vs C++20 audio parity (`max_diff < 1e-4`), SFZ parsing (`#define`, `#include`, note names, loop regions), 5-tier concert hall IR convolution, both flagship presets (`chronicles_of_the_mana_tree` `420.000 s` & `aeterna_fantasia_ff200` `240.000 s`), sheet music & live-score video exports (including custom dimensions), declarative blueprint validation & compilation, QC gate self-critique, and the closed-loop `AngelicMaestroAgent` + CLI harness.
 
 ---
 
 ## Documentation
 - [Architecture Deep-Dive](docs/ARCHITECTURE.md)
+- [Native DSP Engines (Rust, Go, C++20)](docs/NATIVE_ENGINES.md)
 - [200-Person Orchestration & Acoustic Guide](docs/ORCHESTRATION_GUIDE.md)
 - [ArtCraft SoundCraft Headless Automation Reference](docs/SOUNDCRAFT_AUTOMATION.md)
 

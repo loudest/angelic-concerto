@@ -8,7 +8,7 @@ description: >-
 
 # Acoustic Hall & Multi-Desk SFZ Engineer
 
-Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-musician Suntory Hall / Abbey Road Studio 1 recording using `engine/orchestra_engine.cpp`, `sfz_parser.py`, and `acoustics.py`.
+Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-musician Suntory Hall / Abbey Road Studio 1 recording using the ABI-compatible native SFZ DSP engine (`engine/rust` 1st priority, `engine/go` 2nd priority, `engine/orchestra_engine.cpp` 3rd priority), `sfz_parser.py`, and `acoustics.py`.
 
 ## Ensemble Scaling Rules (200-Person Acoustics)
 
@@ -27,8 +27,9 @@ Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-
    - Never stack two instruments with overlapping key ranges unless intended (e.g., Cathedral Pipe Organ stops stack intentionally; never stack `Chimes.sfz` with `Cymbals & Tamtam.sfz` on `48..60`).
    - Enable `auto_sustain_loop=True` for unlooped SSO sustain strings (`1st/2nd Violins, Violas, Celli, Basses, Solo Violin/Cello`) so long 6–12 second chords loop seamlessly via equal-power Hann crossfading.
    - Keep `release_override=0.85..0.95` on Grand Piano & Pipe Organ and `attack_override=0.055`, `release_override=0.36`, `offset_override=55000` on Staccato Choir shouts.
-4. **Fast Partial Re-Renders**:
-   - When revising 1–3 instruments, re-render only the changed stems with:
+4. **Fast Partial Re-Renders & Backend Selection (`Rust > Go > C++20`)**:
+   - In default `auto` mode, rendering automatically prefers **Rust > Go > C++20**. Override anytime via `--backend rust|go|cpp` or `ANGELIC_ENGINE_BACKEND=rust|go|cpp`.
+   - When revising 1-3 instruments, re-render only the changed stems with:
      ```bash
-     angelic-concerto render --score output/score.json --out-dir output/stems --only 01_concert_grand_piano.wav
+     angelic-concerto render --score output/score.json --out-dir output/stems --only 01_concert_grand_piano.wav --backend rust
      ```
