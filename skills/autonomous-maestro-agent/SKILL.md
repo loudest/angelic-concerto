@@ -52,7 +52,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 | **Offline Deterministic** | `--provider local` | *(none)* | built-in planner |
 
 ### Useful Workflow Flags
-- `--symphony-size <small|medium|large|x-large|16..200>`: Scale the symphony to an exact musician count (`min=16`, `small=30`, `medium=60`, `large=100`, `x-large=200` max).
+- `--symphony-size <small|medium|large|x-large|16..200>`: Scale the symphony to an exact musician count (`min=16`, `small=35`, `medium=65`, `large=100`, `x-large=200` max).
 - `--plan-only`: Plan, validate, and compile `blueprint.json`, `score.json`, `agent_session_report.json`, and `MAESTRO_NOTES.md` in <1 second without rendering audio.
 - `--skip-mix`: Render all 48 kHz / 24-bit orchestral stems without invoking ArtCraft SoundCraft.
 - `--max-qc-passes N`: Control maximum closed-loop QC auto-polish iterations (default `2`).
@@ -104,7 +104,7 @@ maestro = AngelicMaestroAgent(
     provider="gemini",
     model="gemini-2.5-pro",
     engine_backend="auto",   # prefers Rust > Go > C++20
-    symphony_size="large",   # 100 musicians (or small=30, medium=60, x-large=200, or 16..200)
+    symphony_size="large",   # 100 musicians (or small=35, medium=65, x-large=200, or 16..200)
 )
 report = maestro.run(
     brief="7-minute Secret of Mana x Final Fantasy sky-temple symphony with grand piano and cello",

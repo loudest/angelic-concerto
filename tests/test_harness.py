@@ -1041,13 +1041,13 @@ class TestAngelicConcertoHarness(unittest.TestCase):
         """Verify N-size symphony (16..200), presets (small/medium/large=100/x-large=200), compiler, validator & CLI."""
         self.assertEqual(MIN_SYMPHONY_SIZE, 16)
         self.assertEqual(MAX_SYMPHONY_SIZE, 200)
-        self.assertEqual(SYMPHONY_SIZE_PRESETS["small"], 30)
-        self.assertEqual(SYMPHONY_SIZE_PRESETS["medium"], 60)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["small"], 35)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["medium"], 65)
         self.assertEqual(SYMPHONY_SIZE_PRESETS["large"], 100)
         self.assertEqual(SYMPHONY_SIZE_PRESETS["x-large"], 200)
 
-        self.assertEqual(parse_symphony_size("small"), (30, "small"))
-        self.assertEqual(parse_symphony_size("medium"), (60, "medium"))
+        self.assertEqual(parse_symphony_size("small"), (35, "small"))
+        self.assertEqual(parse_symphony_size("medium"), (65, "medium"))
         self.assertEqual(parse_symphony_size("large"), (100, "large"))
         self.assertEqual(parse_symphony_size("x-large"), (200, "x-large"))
         self.assertEqual(parse_symphony_size("xl"), (200, "x-large"))
@@ -1092,10 +1092,12 @@ class TestAngelicConcertoHarness(unittest.TestCase):
                 self.assertEqual(validate_score_payload(sc), [])
                 scores[key] = sc
 
-            # Small (30) trims cathedral choir/organ; min (16) is tightest chamber ensemble; x-large has full 27 tracks
+            # Small (35) trims cathedral choir/organ; min (16) is tightest chamber ensemble; x-large has full 27 tracks
             self.assertLess(len(scores[16]["tracks"]), len(scores["small"]["tracks"]))
             self.assertLess(len(scores["small"]["tracks"]), len(scores["medium"]["tracks"]))
             self.assertEqual(len(scores["x-large"]["tracks"]), 27)
+            self.assertEqual(scores["small"]["symphony_size"]["musicians"], 35)
+            self.assertEqual(scores["medium"]["symphony_size"]["musicians"], 65)
             self.assertEqual(scores["large"]["symphony_size"]["musicians"], 100)
             self.assertEqual(scores["x-large"]["symphony_size"]["musicians"], 200)
 
@@ -1105,6 +1107,8 @@ class TestAngelicConcertoHarness(unittest.TestCase):
 
             self.assertEqual(find_vln1(scores["small"])["desks"], 1)
             self.assertIn("(6p)", find_vln1(scores["small"])["display_name"])
+            self.assertEqual(find_vln1(scores["medium"])["desks"], 2)
+            self.assertIn("(12p)", find_vln1(scores["medium"])["display_name"])
             self.assertEqual(find_vln1(scores["large"])["desks"], 2)
             self.assertIn("(16p)", find_vln1(scores["large"])["display_name"])
             self.assertEqual(find_vln1(scores["x-large"])["desks"], 3)

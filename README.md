@@ -174,8 +174,8 @@ Scale any AI Maestro brief, preset, or `score.json` cleanly to an exact orchestr
 | Option | Musicians (`N`) | Ensemble Archetype | Strings (Vln I/II, Vla, Cel, Bass) | Multi-Desk & Acoustic Profile |
 | :--- | :---: | :--- | :--- | :--- |
 | *(min)* | `16` | Minimum Chamber Symphony | `7` (`2 / 2 / 1 / 1 / 1`) | 1 desk, tight chamber seating & acoustics |
-| `small` | `30` | Classical / Chamber Symphony | `18` (`6 / 4 / 3 / 3 / 2`) | 1 desk, intimate stage spread, no cathedral organ/choir |
-| `medium` | `60` | Film / Studio Scoring Symphony | `34` (`10 / 8 / 6 / 6 / 4`) | 2 desks, balanced studio orchestral seating |
+| `small` | `35` | Modern Chamber / Classical Symphony | `21` (`6 / 5 / 4 / 4 / 2`) | 1 desk, intimate stage spread, no cathedral organ/choir |
+| `medium` | `65` | Film / Studio Scoring Symphony | `38` (`12 / 10 / 6 / 6 / 4`) | 2 desks, balanced studio orchestral seating |
 | `large` | `100` | Full Modern Concert Philharmonic | `60` (`16 / 14 / 12 / 10 / 8`) | 2 desks, full concert hall philharmonic width |
 | `x-large` | `200` | Monumental Grand Symphony + Choir | `120` (`32 / 28 / 24 / 20 / 16`) | 2-3 desks, full Suntory / Abbey Road 200-piece scale |
 | Custom `N` | `16..200` | Any exact integer `N` (e.g. `45`, `80`, `150`) | Exact Hamilton-apportioned roster summing to `N` | Smoothly interpolated desks, spread, detune, timing & hall wet |

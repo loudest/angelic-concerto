@@ -14,8 +14,8 @@ Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-
 
 0. **N-Size Symphony Presets (`symphony_size.py` / `--symphony-size`)**:
    - Range: `MIN_SYMPHONY_SIZE = 16` (minimum complete 4-family chamber symphony) to `MAX_SYMPHONY_SIZE = 200` (`x-large` grand symphony).
-   - Named presets: `small` (`30`), `medium` (`60`), `large` (`100`), `x-large` (`200`), or any integer `N` in `[16, 200]`.
-   - Scales multi-desk counts (`1` desk for small/chamber, `2` for medium/large 60-120, `3` for x-large 121-200 strings), `pan_spread`, `detune_cents`, `timing_ms`, and `hall_wet_scale` smoothly while keeping soloists at `1` desk.
+   - Named presets: `small` (`35`), `medium` (`65`), `large` (`100`), `x-large` (`200`), or any integer `N` in `[16, 200]`.
+   - Scales multi-desk counts (`1` desk for small/chamber up to 40, `2` for medium/large 41-120, `3` for x-large 121-200 strings), `pan_spread`, `detune_cents`, `timing_ms`, and `hall_wet_scale` smoothly while keeping soloists at `1` desk.
 
 1. **Multi-Desk Divisi Layering (`desks`)**:
    - **Large String Sections (20–32 players):** `desks=3`, `pan_spread=0.16..0.20`, `detune_cents=4.5..5.2`. Use `timing_ms=13..14` on legato swells and tighter `timing_ms=5.5..6.0` on staccato ostinatos so rhythmic attacks stay razor-sharp.

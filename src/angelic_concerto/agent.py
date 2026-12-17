@@ -56,7 +56,7 @@ BLUEPRINT_SCHEMA_PROMPT = """Return ONLY valid JSON (no markdown fences) matchin
     }
   ]
 }
-Allowed symphony_size values: integer in [16, 200] or preset ("small"=30, "medium"=60, "large"=100, "x-large"=200).
+Allowed symphony_size values: integer in [16, 200] or preset ("small"=35, "medium"=65, "large"=100, "x-large"=200).
 Allowed chord symbols: i, IV_dor, bVI, bVII, bIII, iv, V7, v, bII, II7, IMaj, vi, iii, VMaj, IVMaj, trit.
 Ensure melody MIDI pitches are in [48, 88] and beat offsets span 4-8 bars cleanly.
 Choose clean integer BPMs so total movement durations match the user's requested length."""
@@ -214,9 +214,9 @@ class LLMClient:
         elif re.search(r"\b(?:x-?large|extra[- ]large)\b", low):
             bp_size = 200
         elif re.search(r"\b(?:small|chamber)\b", low):
-            bp_size = 30
+            bp_size = 35
         elif re.search(r"\b(?:medium|studio)\b", low):
-            bp_size = 60
+            bp_size = 65
         elif re.search(r"\b(?:large|philharmonic)\b", low):
             bp_size = 100
         return {

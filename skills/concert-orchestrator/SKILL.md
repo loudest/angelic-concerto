@@ -26,7 +26,7 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
 
 1. **Design the Symphonic Blueprint** *(activate `jrpg-symphonic-composer`)*:
    - Lock exact target duration (e.g., `240.000 s` or `420.000 s`) using `ConductorMap` with clean integer BPMs and expressive rubato per movement.
-   - Choose target orchestra size via `--symphony-size` (`small=30`, `medium=60`, `large=100`, `x-large=200`, or any integer `16..200`).
+   - Choose target orchestra size via `--symphony-size` (`small=35`, `medium=65`, `large=100`, `x-large=200`, or any integer `16..200`).
    - Define harmonic modulations, key lifts (`+2`, `+4`), dynamic breathing drops (`6-8 dB` contrast between intimate solo interludes and tutti climaxes), and exact lead-instrument handoffs.
    - Write a Python preset using `angelic_concerto.composer` and run:
      ```bash

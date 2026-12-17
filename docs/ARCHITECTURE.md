@@ -5,7 +5,7 @@ Angelic Concerto decouples **musical intelligence**, **N-size orchestral scaling
 ## Stage 1: Expressive Score Composition & N-Size Scaling (`composer.py`, `blueprint_compiler.py`, `symphony_size.py`)
 - **`ConductorMap`** maps musical beats to exact 48 kHz sample offsets across multi-tempo movements while injecting organic sinusoidal phrase rubato (`±4-26 ms`) that always resolves cleanly at bar boundaries.
 - **`OrchTrack`** enforces real instrument pitch compasses (`key_range`), humanizes onset timing and velocity, and writes continuous `CC1` (dynamics/timbre) and `CC11` (expression) swell curves.
-- **`symphony_size.py`** scales any blueprint or compiled score to an exact `N`-musician orchestra (`16` minimum 4-family chamber symphony to `200` maximum grand symphony; presets `small=30`, `medium=60`, `large=100`, `x-large=200`), Hamilton-apportioning section rosters and smoothly adjusting multi-desk counts, stereo spread, intonation detune, timing jitter, hall wetness, and chamber instrumentation.
+- **`symphony_size.py`** scales any blueprint or compiled score to an exact `N`-musician orchestra (`16` minimum 4-family chamber symphony to `200` maximum grand symphony; presets `small=35`, `medium=65`, `large=100`, `x-large=200`), Hamilton-apportioning section rosters and smoothly adjusting multi-desk counts, stereo spread, intonation detune, timing jitter, hall wetness, and chamber instrumentation.
 - Output is a portable, inspectable JSON score (`score.json`) specifying tracks, SFZ mappings, symphony roster profile, acoustic tier assignments, mixer bus routing, EQ strips, key changes, and cue markers.
 
 ## Stage 2: Native Rust / Go / C++20 Multi-Desk SFZ Engine (`engine/rust`, `engine/go`, `engine/orchestra_engine.cpp` + `renderer.py`)

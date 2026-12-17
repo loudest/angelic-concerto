@@ -4,8 +4,8 @@ Configurable N-Size Symphony Orchestra Engine for Angelic Concerto.
 Supports any orchestra size from `MIN_SYMPHONY_SIZE = 16` (complete 4-family Chamber Symphony)
 to `MAX_SYMPHONY_SIZE = 200` (Monumental 200-Piece Grand Symphony + Double Opera Choir),
 with named presets:
-  - `small`   = 30 musicians  (Classical / Chamber Symphony)
-  - `medium`  = 60 musicians  (Studio / Film-Scoring Symphony)
+  - `small`   = 35 musicians  (Modern Chamber / Classical Symphony)
+  - `medium`  = 65 musicians  (Studio / Film-Scoring Symphony)
   - `large`   = 100 musicians (Full Modern Concert Philharmonic)
   - `x-large` = 200 musicians (Grand 200-Piece Symphony + Double Choir)
 """
@@ -19,8 +19,8 @@ MAX_SYMPHONY_SIZE = 200
 DEFAULT_SYMPHONY_SIZE = 200
 
 SYMPHONY_SIZE_PRESETS: Dict[str, int] = {
-    "small": 30,
-    "medium": 60,
+    "small": 35,
+    "medium": 65,
     "large": 100,
     "x-large": 200,
 }
@@ -59,8 +59,8 @@ _SECTION_KEYS: Tuple[str, ...] = (
 
 # Canonical orchestral section distributions at anchor sizes (every anchor sums strictly to N):
 #   16  -> complete 4-family chamber symphony minimum
-#   30  -> small classical/chamber symphony
-#   60  -> medium film/studio symphony
+#   35  -> small modern chamber symphony
+#   65  -> medium film/studio scoring symphony
 #   100 -> large modern concert philharmonic
 #   200 -> x-large monumental grand symphony + chorus
 _ANCHOR_ROSTERS: List[Tuple[int, Dict[str, int]]] = [
@@ -69,15 +69,15 @@ _ANCHOR_ROSTERS: List[Tuple[int, Dict[str, int]]] = [
         "woodwinds": 4, "horns": 2, "trumpets": 1, "low_brass": 0,
         "percussion": 1, "keys_harp": 1, "choir_organ": 0,
     }),
-    (30, {
-        "violins1": 6, "violins2": 4, "violas": 3, "cellos": 3, "basses": 2,
-        "woodwinds": 4, "horns": 2, "trumpets": 2, "low_brass": 1,
+    (35, {
+        "violins1": 6, "violins2": 5, "violas": 4, "cellos": 4, "basses": 2,
+        "woodwinds": 6, "horns": 2, "trumpets": 2, "low_brass": 1,
         "percussion": 1, "keys_harp": 2, "choir_organ": 0,
     }),
-    (60, {
-        "violins1": 10, "violins2": 8, "violas": 6, "cellos": 6, "basses": 4,
+    (65, {
+        "violins1": 12, "violins2": 10, "violas": 6, "cellos": 6, "basses": 4,
         "woodwinds": 8, "horns": 4, "trumpets": 3, "low_brass": 3,
-        "percussion": 3, "keys_harp": 3, "choir_organ": 2,
+        "percussion": 3, "keys_harp": 3, "choir_organ": 3,
     }),
     (100, {
         "violins1": 16, "violins2": 14, "violas": 12, "cellos": 10, "basses": 8,
@@ -93,18 +93,18 @@ _ANCHOR_ROSTERS: List[Tuple[int, Dict[str, int]]] = [
 
 
 def _tier_for_count(n: int) -> str:
-    if n <= 44:
+    if n <= 49:
         return "small"
-    if n <= 80:
+    if n <= 82:
         return "medium"
-    if n <= 140:
+    if n <= 149:
         return "large"
     return "x-large"
 
 
 def parse_symphony_size(value: Optional[Union[int, str]] = None) -> Tuple[int, str]:
     """
-    Parse an orchestra size preset (`small`=30, `medium`=60, `large`=100, `x-large`=200),
+    Parse an orchestra size preset (`small`=35, `medium`=65, `large`=100, `x-large`=200),
     alias (`chamber`, `studio`, `philharmonic`, `xl`, `grand`), or integer `N` in `[16, 200]`.
 
     Returns `(musicians, tier_name)`. Raises `ValueError` for invalid or out-of-range values.
@@ -122,7 +122,7 @@ def parse_symphony_size(value: Optional[Union[int, str]] = None) -> Tuple[int, s
         if not (MIN_SYMPHONY_SIZE <= n <= MAX_SYMPHONY_SIZE):
             raise ValueError(
                 f"symphony_size={n} out of range [{MIN_SYMPHONY_SIZE}, {MAX_SYMPHONY_SIZE}] "
-                f"(presets: small=30, medium=60, large=100, x-large=200)."
+                f"(presets: small=35, medium=65, large=100, x-large=200)."
             )
         exact_preset = next((k for k, v in SYMPHONY_SIZE_PRESETS.items() if v == n), None)
         return n, (exact_preset or _tier_for_count(n))
@@ -140,7 +140,7 @@ def parse_symphony_size(value: Optional[Union[int, str]] = None) -> Tuple[int, s
         if m:
             return parse_symphony_size(int(m.group(1)))
         raise ValueError(
-            f"Invalid symphony_size '{value}'. Use small (30), medium (60), large (100), "
+            f"Invalid symphony_size '{value}'. Use small (35), medium (65), large (100), "
             f"x-large (200), or an integer between {MIN_SYMPHONY_SIZE} and {MAX_SYMPHONY_SIZE}."
         )
 
@@ -191,10 +191,10 @@ def build_symphony_profile(symphony_size: Optional[Union[int, str]] = None) -> D
     t = float(n - MIN_SYMPHONY_SIZE) / float(MAX_SYMPHONY_SIZE - MIN_SYMPHONY_SIZE)
 
     # Multi-desk counts scale authentically with physical player count
-    desks_high_strings = 1 if n <= 36 else (2 if n <= 120 else 3)
-    desks_low_strings = 1 if n <= 40 else (2 if n <= 130 else 3)
+    desks_high_strings = 1 if n <= 40 else (2 if n <= 120 else 3)
+    desks_low_strings = 1 if n <= 44 else (2 if n <= 130 else 3)
     desks_basses = 1 if n <= 48 else 2
-    desks_ensemble = 1 if n <= 45 else 2
+    desks_ensemble = 1 if n <= 48 else 2
 
     pan_spread_scale = round(0.55 + 0.45 * (t ** 0.72), 3)
     detune_scale = round(0.45 + 0.55 * (t ** 0.75), 3)
