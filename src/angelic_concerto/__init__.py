@@ -5,7 +5,7 @@ and compositional skill suite for generating realistic concert grand masterpiece
 
 from .agent import AngelicMaestroAgent, LLMClient, load_skill_context
 from .blueprint_compiler import compile_blueprint_to_score
-from .renderer import get_engine_backend_info, get_native_lib
+from .renderer import ENGINE_BACKEND_PRIORITY, get_engine_backend_info, get_native_lib
 from .sheet_music import (
     PDF_PAGE_PRESETS,
     export_midi,
@@ -22,13 +22,14 @@ from .video_export import (
     parse_video_dimensions,
 )
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 __all__ = [
     "__version__",
     "AngelicMaestroAgent",
     "LLMClient",
     "load_skill_context",
     "compile_blueprint_to_score",
+    "ENGINE_BACKEND_PRIORITY",
     "get_native_lib",
     "get_engine_backend_info",
     "PDF_PAGE_PRESETS",

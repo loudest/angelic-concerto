@@ -25,7 +25,13 @@ from angelic_concerto.composer import (
     write_score_project,
 )
 from angelic_concerto.qc import analyze_master, analyze_stem_separation
-from angelic_concerto.renderer import get_engine_backend_info, get_native_lib, render_one_track
+from angelic_concerto.renderer import (
+    ENGINE_BACKEND_PRIORITY,
+    _find_native_lib,
+    get_engine_backend_info,
+    get_native_lib,
+    render_one_track,
+)
 from angelic_concerto.sfz_parser import parse_note, parse_sfz
 from angelic_concerto.sheet_music import (
     MEASURE_DIVS,
@@ -124,23 +130,47 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             self.assertFalse(stats["has_nan"])
             self.assertTrue(os.path.isfile(qc_png))
 
-    def test_rust_backend_option_and_cpp20_audio_parity(self):
-        """Verify optional Rust DSP backend loads, honors ANGELIC_ENGINE_BACKEND, and matches C++20 audio."""
+    def test_rust_go_cpp20_backend_priority_and_audio_parity(self):
+        """Verify Rust > Go > C++20 auto priority, env selection, and 3-way audio parity."""
+        self.assertEqual(ENGINE_BACKEND_PRIORITY, ("rust", "go", "cpp"))
+
         try:
             rinfo = get_engine_backend_info(backend="rust")
+            ginfo = get_engine_backend_info(backend="go")
+            cinfo = get_engine_backend_info(backend="cpp")
         except FileNotFoundError:
-            self.skipTest("Optional Rust engine not built on this machine")
-        self.assertEqual(rinfo["backend"], "rust")
-        self.assertEqual(rinfo["backend_id"], 2)
+            self.skipTest("Not all three native backends (Rust, Go, C++20) are built on this machine")
 
-        with mock.patch.dict(os.environ, {"ANGELIC_ENGINE_BACKEND": "rust"}):
+        self.assertEqual((rinfo["backend"], rinfo["backend_id"]), ("rust", 2))
+        self.assertEqual((ginfo["backend"], ginfo["backend_id"]), ("go", 3))
+        self.assertEqual((cinfo["backend"], cinfo["backend_id"]), ("cpp20", 1))
+        self.assertGreaterEqual(cinfo["cpp_standard"], 202002)
+
+        # Verify auto preference order: Rust > Go > C++20
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ANGELIC_ENGINE_BACKEND", None)
+            auto_info = get_engine_backend_info(backend="auto")
+            self.assertEqual(auto_info["backend"], "rust")
+
+        # Simulate Rust absent -> auto must choose Go over C++20
+        real_isfile = os.path.isfile
+        with mock.patch("angelic_concerto.renderer.os.path.isfile", side_effect=lambda p: False if "rust" in p else real_isfile(p)):
+            self.assertIn("liborchestra_engine_go", os.path.basename(_find_native_lib("auto")))
+
+        # Simulate Rust & Go absent -> auto must fall back to C++20
+        with mock.patch("angelic_concerto.renderer.os.path.isfile", side_effect=lambda p: False if ("rust" in p or "_go." in p) else real_isfile(p)):
+            self.assertIn("liborchestra_engine_cpp", os.path.basename(_find_native_lib("auto")))
+
+        # Verify env var & alias overrides
+        with mock.patch.dict(os.environ, {"ANGELIC_ENGINE_BACKEND": "golang"}):
             env_info = get_engine_backend_info()
-            self.assertEqual(env_info["backend"], "rust")
-            self.assertEqual(env_info["backend_id"], 2)
+            self.assertEqual(env_info["backend"], "go")
+            self.assertEqual(env_info["backend_id"], 3)
 
         with self.assertRaises(ValueError):
             get_native_lib(backend="fortran")
 
+        # Verify 3-way audio parity: Rust vs Go vs C++20
         with tempfile.TemporaryDirectory() as tmp:
             sr = 48000
             t = np.arange(sr, dtype=np.float32) / float(sr)
@@ -150,7 +180,7 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             wav_sample = os.path.join(tmp, "a4.wav")
             sf.write(wav_sample, stereo, sr, subtype="PCM_16")
 
-            sfz_path = os.path.join(tmp, "test_rust_parity.sfz")
+            sfz_path = os.path.join(tmp, "test_parity.sfz")
             with open(sfz_path, "w") as f:
                 f.write(
                     "<control> set_cc1=105\n"
@@ -168,25 +198,25 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             tr.swell(0.0, 4.0, 64, 122, 82)
 
             irs = build_concert_hall_irs(sr)
-            cpp_dir = os.path.join(tmp, "cpp_out")
-            rust_dir = os.path.join(tmp, "rust_out")
-            os.makedirs(cpp_dir, exist_ok=True)
-            os.makedirs(rust_dir, exist_ok=True)
+            rendered = {}
+            for be in ("rust", "go", "cpp"):
+                bdir = os.path.join(tmp, f"{be}_out")
+                os.makedirs(bdir, exist_ok=True)
+                _, pk, rms, _ = render_one_track(tr.to_dict(), cm.total_samples, sr, bdir, irs, tmp, backend=be)
+                wav_arr, _ = sf.read(os.path.join(bdir, "parity_stem.wav"), dtype="float32")
+                rendered[be] = (wav_arr, pk, rms)
 
-            _, cpp_pk, cpp_rms, _ = render_one_track(tr.to_dict(), cm.total_samples, sr, cpp_dir, irs, tmp, backend="cpp")
-            _, rust_pk, rust_rms, _ = render_one_track(tr.to_dict(), cm.total_samples, sr, rust_dir, irs, tmp, backend="rust")
-
-            cpp_wav, _ = sf.read(os.path.join(cpp_dir, "parity_stem.wav"), dtype="float32")
-            rust_wav, _ = sf.read(os.path.join(rust_dir, "parity_stem.wav"), dtype="float32")
-            self.assertEqual(cpp_wav.shape, rust_wav.shape)
-            self.assertAlmostEqual(cpp_pk, rust_pk, delta=0.01)
-            self.assertAlmostEqual(cpp_rms, rust_rms, delta=0.01)
-
-            diff = np.abs(cpp_wav - rust_wav)
-            max_diff = float(np.max(diff))
-            rms_diff = float(np.sqrt(np.mean(diff ** 2)))
-            self.assertLess(max_diff, 1e-4, f"Rust vs C++20 max sample diff too high: {max_diff}")
-            self.assertLess(rms_diff, 1e-5, f"Rust vs C++20 RMS diff too high: {rms_diff}")
+            ref_wav, ref_pk, ref_rms = rendered["rust"]
+            for other in ("go", "cpp"):
+                wav_o, pk_o, rms_o = rendered[other]
+                self.assertEqual(ref_wav.shape, wav_o.shape)
+                self.assertAlmostEqual(ref_pk, pk_o, delta=0.01)
+                self.assertAlmostEqual(ref_rms, rms_o, delta=0.01)
+                diff = np.abs(ref_wav - wav_o)
+                max_diff = float(np.max(diff))
+                rms_diff = float(np.sqrt(np.mean(diff ** 2)))
+                self.assertLess(max_diff, 1e-4, f"Rust vs {other} max sample diff too high: {max_diff}")
+                self.assertLess(rms_diff, 1e-5, f"Rust vs {other} RMS diff too high: {rms_diff}")
 
     def test_chronicles_preset_generation(self):
         """Verify flagship 7:00.000 Chronicles of the Mana Tree preset generates 38 valid tracks."""

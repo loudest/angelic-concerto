@@ -12,10 +12,10 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
 
 ## Prerequisites
 
-1. Verify the native C++20 (or optional Rust) SFZ DSP engine is compiled:
+1. Verify the native SFZ DSP engine is compiled (auto preference: **Rust > Go > C++20**):
    ```bash
-   bash engine/build_engine.sh              # builds C++20 (and Rust if installed)
-   bash engine/build_engine.sh --backend rust  # optional Rust-only build
+   bash engine/build_engine.sh                 # builds all available toolchains (Rust, Go, C++20)
+   bash engine/build_engine.sh --backend rust  # or --backend go | --backend cpp | --backend all
    ```
 2. Verify the Sonatina Symphonic Orchestra (SSO) sample library is present (or download it):
    ```bash
@@ -32,7 +32,7 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
      angelic-concerto compose --preset <preset_or_script> --out output/score.json
      ```
 2. **Render Real Multi-Desk Orchestral Stems** *(activate `acoustic-hall-engineer`)*:
-   - Render all stems in parallel across CPU cores via the compiled C++20 or Rust engine (`--backend cpp|rust` or `ANGELIC_ENGINE_BACKEND=rust`) + 5-tier physical concert hall convolution:
+   - Render all stems in parallel across CPU cores via the compiled Rust, Go, or C++20 engine (auto prefers `Rust > Go > C++20`, override with `--backend rust|go|cpp` or `ANGELIC_ENGINE_BACKEND`) + 5-tier physical concert hall convolution:
      ```bash
      angelic-concerto render --score output/score.json --out-dir output/stems
      ```

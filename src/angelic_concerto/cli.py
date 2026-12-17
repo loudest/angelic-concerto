@@ -39,8 +39,8 @@ def main(argv=None):
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_bld = sub.add_parser("build-engine", help="Compile the native C++20 and/or Rust multi-desk SFZ DSP engine.")
-    p_bld.add_argument("--backend", default="auto", choices=["auto", "cpp", "rust", "all"], help="Native DSP engine backend to compile (default: auto builds available toolchains).")
+    p_bld = sub.add_parser("build-engine", help="Compile the native Rust, Go, and/or C++20 multi-desk SFZ DSP engine.")
+    p_bld.add_argument("--backend", default="auto", choices=["auto", "rust", "go", "cpp", "all"], help="Native DSP engine backend to compile (default: auto builds available toolchains; runtime prefers rust > go > cpp).")
 
     p_setup = sub.add_parser("setup-sso", help="Download Sonatina Symphonic Orchestra (CC/open WAV/SFZ library).")
     p_setup.add_argument("--dir", default=None, help="Target sample directory (default: ./samples/sso).")
@@ -49,13 +49,13 @@ def main(argv=None):
     p_comp.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or path to Python script.")
     p_comp.add_argument("--out", required=True, help="Output score JSON path.")
 
-    p_ren = sub.add_parser("render", help="Render all orchestral stems via the native C++20/Rust SFZ engine + 5-tier hall IR.")
+    p_ren = sub.add_parser("render", help="Render all orchestral stems via the native Rust/Go/C++20 SFZ engine + 5-tier hall IR.")
     p_ren.add_argument("--score", required=True, help="Input score JSON path.")
     p_ren.add_argument("--out-dir", required=True, help="Output directory for 48 kHz / 24-bit WAV stems.")
     p_ren.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_ren.add_argument("--only", nargs="*", default=None, help="Optional subset of stem filenames to re-render.")
     p_ren.add_argument("--workers", type=int, default=8, help="Parallel CPU render threads.")
-    p_ren.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (or set ANGELIC_ENGINE_BACKEND=rust|cpp).")
+    p_ren.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp; or set ANGELIC_ENGINE_BACKEND).")
 
     p_mix = sub.add_parser("mix", help="Assemble multi-bus console in ArtCraft SoundCraft and bounce 48k/24b master.")
     p_mix.add_argument("--score", required=True, help="Input score JSON path.")
@@ -104,7 +104,7 @@ def main(argv=None):
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
-    p_run.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (cpp or rust).")
+    p_run.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp).")
     p_run.add_argument("--sheet-music", action="store_true", help="Also export MusicXML, MXL, PDF, and MIDI sheet music.")
     p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
@@ -116,7 +116,7 @@ def main(argv=None):
     p_ag.add_argument("--out-dir", default="output/maestro_session", help="Output directory for blueprint, score, stems, master & QC.")
     p_ag.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_ag.add_argument("--soundcraft-bin", default=None, help="Override ArtCraft SoundCraft binary path.")
-    p_ag.add_argument("--backend", default=None, choices=["auto", "cpp", "rust"], help="Native DSP engine backend override (cpp or rust).")
+    p_ag.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp).")
     p_ag.add_argument("--plan-only", action="store_true", help="Stop after planning, validating, and compiling score.json.")
     p_ag.add_argument("--skip-mix", action="store_true", help="Render stems but skip ArtCraft SoundCraft mixing.")
     p_ag.add_argument("--sheet-music", action="store_true", help="Export MusicXML, MXL, PDF, and MIDI sheet music alongside the score.")

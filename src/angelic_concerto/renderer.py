@@ -1,4 +1,4 @@
-"""Multi-threaded native C++20 / Rust SFZ rendering bridge + 5-tier hall acoustics."""
+"""Multi-threaded native Rust / Go / C++20 SFZ rendering bridge + 5-tier hall acoustics."""
 
 import concurrent.futures
 import ctypes
@@ -105,16 +105,17 @@ class VoiceEventC(ctypes.Structure):
 _LIBS: Dict[str, ctypes.CDLL] = {}
 _LIB_PATHS: Dict[str, str] = {}
 
-VALID_ENGINE_BACKENDS = ("auto", "cpp", "cpp20", "rust")
+ENGINE_BACKEND_PRIORITY = ("rust", "go", "cpp")
+VALID_ENGINE_BACKENDS = ("auto", "rust", "rs", "go", "golang", "cpp", "cpp20")
 
 
 def _normalize_backend(backend: Optional[str] = None) -> str:
     raw = backend if backend is not None else os.environ.get("ANGELIC_ENGINE_BACKEND", "auto")
     norm = (raw or "auto").strip().lower()
-    if norm == "cpp20":
-        return "cpp"
-    if norm not in ("auto", "cpp", "rust"):
-        raise ValueError(f"Unsupported engine backend '{raw}'. Expected one of: auto, cpp, rust.")
+    aliases = {"rs": "rust", "golang": "go", "cpp20": "cpp"}
+    norm = aliases.get(norm, norm)
+    if norm not in ("auto", "rust", "go", "cpp"):
+        raise ValueError(f"Unsupported engine backend '{raw}'. Expected one of: auto, rust, go, cpp.")
     return norm
 
 
@@ -125,25 +126,35 @@ def _find_native_lib(backend: Optional[str] = None) -> str:
     repo_engine_dir = os.path.abspath(os.path.join(pkg_dir, "..", "..", "engine"))
     norm = _normalize_backend(backend)
 
-    cpp_candidates = [
-        os.path.join(native_dir, f"liborchestra_engine_cpp.{ext}"),
-        os.path.join(native_dir, f"liborchestra_engine.{ext}"),
-        os.path.join(repo_engine_dir, f"liborchestra_engine_cpp.{ext}"),
-        os.path.join(repo_engine_dir, f"liborchestra_engine.{ext}"),
-    ]
     rust_candidates = [
         os.path.join(native_dir, f"liborchestra_engine_rust.{ext}"),
         os.path.join(repo_engine_dir, "rust", "target", "release", f"liborchestra_engine_rust.{ext}"),
+    ]
+    go_candidates = [
+        os.path.join(native_dir, f"liborchestra_engine_go.{ext}"),
+        os.path.join(repo_engine_dir, "go", f"liborchestra_engine_go.{ext}"),
+    ]
+    cpp_candidates = [
+        os.path.join(native_dir, f"liborchestra_engine_cpp.{ext}"),
+        os.path.join(repo_engine_dir, f"liborchestra_engine_cpp.{ext}"),
+    ]
+    legacy_candidates = [
+        os.path.join(native_dir, f"liborchestra_engine.{ext}"),
+        os.path.join(repo_engine_dir, f"liborchestra_engine.{ext}"),
     ]
 
     if norm == "rust":
         candidates = rust_candidates
         hint = "bash engine/build_engine.sh --backend rust"
+    elif norm == "go":
+        candidates = go_candidates
+        hint = "bash engine/build_engine.sh --backend go"
     elif norm == "cpp":
-        candidates = cpp_candidates
+        candidates = cpp_candidates + legacy_candidates
         hint = "bash engine/build_engine.sh --backend cpp"
     else:
-        candidates = cpp_candidates + rust_candidates
+        # Auto preference order: Rust > Go > C++20 (then legacy default)
+        candidates = rust_candidates + go_candidates + cpp_candidates + legacy_candidates
         hint = "bash engine/build_engine.sh"
 
     for c in candidates:
@@ -155,7 +166,7 @@ def _find_native_lib(backend: Optional[str] = None) -> str:
 
 
 def get_native_lib(backend: Optional[str] = None):
-    """Load and cache the native SFZ DSP shared library for `backend` (`auto`, `cpp`, or `rust`)."""
+    """Load and cache the native SFZ DSP shared library (`auto` prefers Rust > Go > C++20)."""
     norm = _normalize_backend(backend)
     path = _find_native_lib(norm)
     if path not in _LIBS:
@@ -190,7 +201,8 @@ def get_engine_backend_info(backend: Optional[str] = None) -> Dict[str, Optional
     if hasattr(lib, "engine_backend_name"):
         b_name = lib.engine_backend_name().decode("utf-8")
     else:
-        b_name = "rust" if "rust" in os.path.basename(path).lower() else "cpp20"
+        bn = os.path.basename(path).lower()
+        b_name = "rust" if "rust" in bn else ("go" if "_go." in bn else "cpp20")
     cpp_std = int(lib.engine_cpp_standard()) if hasattr(lib, "engine_cpp_standard") else None
     return {
         "backend": b_name,
