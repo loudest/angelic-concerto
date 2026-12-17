@@ -25,7 +25,7 @@ from angelic_concerto.composer import (
     write_score_project,
 )
 from angelic_concerto.qc import analyze_master, analyze_stem_separation
-from angelic_concerto.renderer import render_one_track
+from angelic_concerto.renderer import get_native_lib, render_one_track
 from angelic_concerto.sfz_parser import parse_note, parse_sfz
 from angelic_concerto.sheet_music import (
     MEASURE_DIVS,
@@ -63,7 +63,9 @@ class TestAngelicConcertoHarness(unittest.TestCase):
         self.assertAlmostEqual(cm.beat_to_sec(16.0), 12.0, places=3)
 
     def test_sfz_parser_and_native_cpp_render_and_qc(self):
-        """End-to-end integration test: synthetic SFZ + WAV -> C++ multi-desk render -> 5-tier IR -> QC."""
+        """End-to-end integration test: synthetic SFZ + WAV -> C++20 multi-desk render -> 5-tier IR -> QC."""
+        lib = get_native_lib()
+        self.assertGreaterEqual(lib.engine_cpp_standard(), 202002)
         with tempfile.TemporaryDirectory() as tmp:
             sr = 48000
             t = np.arange(sr, dtype=np.float32) / float(sr)

@@ -39,7 +39,7 @@ def main(argv=None):
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("build-engine", help="Compile the native C++17 multi-desk SFZ DSP engine.")
+    sub.add_parser("build-engine", help="Compile the native C++20 multi-desk SFZ DSP engine.")
 
     p_setup = sub.add_parser("setup-sso", help="Download Sonatina Symphonic Orchestra (CC/open WAV/SFZ library).")
     p_setup.add_argument("--dir", default=None, help="Target sample directory (default: ./samples/sso).")

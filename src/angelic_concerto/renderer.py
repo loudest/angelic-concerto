@@ -1,4 +1,4 @@
-"""Multi-threaded native C++17 SFZ rendering bridge + 5-tier hall acoustics."""
+"""Multi-threaded native C++20 SFZ rendering bridge + 5-tier hall acoustics."""
 
 import concurrent.futures
 import ctypes
@@ -132,6 +132,9 @@ def get_native_lib():
             ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32,
         ]
         lib.render_sfz_track.restype = None
+        if hasattr(lib, "engine_cpp_standard"):
+            lib.engine_cpp_standard.argtypes = []
+            lib.engine_cpp_standard.restype = ctypes.c_int32
         _LIB = lib
     return _LIB
 

@@ -12,7 +12,7 @@ Standard MIDI-to-audio pipelines sound thin and mechanical because they rely on 
 
 1. **Autonomous AI Maestro Agent (`agent.py`, `angelic-concerto agent`, `agents/angelic-maestro.md`):** Takes any natural-language musical brief, dynamically loads the full compositional skill suite (`rules/AGENTS.md` + `skills/*/SKILL.md`), plans an original multi-movement **Symphonic Blueprint** via **Gemini, OpenAI, Anthropic, local LM Studio, or zero-key offline mode**, compiles it safely with zero `exec()`, renders all 200-person orchestral stems, mixes & masters in SoundCraft, runs quantitative QC, and auto-polishes failing mastering gates in a closed loop.
 2. **Real Studio-Recorded Multi-Articulation Samples (SFZ / WAV / FLAC):** Native support for the open-source **Sonatina Symphonic Orchestra (SSO)** (`3,827` stereo recordings) with dedicated **Legato/Sustain**, **2× Round-Robin Staccato/Spiccato**, **Tremolo**, **Pizzicato**, **Soloists**, **4-Velocity-Layer Concert Grand Piano**, **5-Rank Cathedral Pipe Organ**, **Chromatic Male & Female Opera Choirs**, and **Real Timpani Hits, Rolls & Crescendo Rolls**.
-3. **Native C++17 Multi-Desk 200-Person Symphonic DSP Engine (`engine/orchestra_engine.cpp`):** Scales studio recordings to a breathing 200-musician orchestra using multi-desk divisi layering (`desks=2..3`), human onset micro-timing, micro-intonation drift, delayed organic vibrato bloom, Catmull-Rom cubic interpolation, equal-power Hann sustain looping, and dynamic `CC1/CC11` acoustic brightness filtering.
+3. **Native C++20 Multi-Desk 200-Person Symphonic DSP Engine (`engine/orchestra_engine.cpp`):** Scales studio recordings to a breathing 200-musician orchestra using multi-desk divisi layering (`desks=2..3`), human onset micro-timing, micro-intonation drift, delayed organic vibrato bloom, Catmull-Rom cubic interpolation, equal-power Hann sustain looping, and dynamic `CC1/CC11` acoustic brightness filtering.
 4. **Physical 5-Tier Concert Hall 3D Acoustics (`acoustics.py`):** Applies stage-depth early reflections and stereo hall convolution across 5 tiers (`stage_spotlight`, `front_strings`, `mid_winds_keys`, `rear_brass_perc`, `cathedral_loft`) before unified concert hall mixing.
 5. **Autonomous ArtCraft SoundCraft Mixing & Mastering Bridge (`soundcraft_bridge.py`):** Drives SoundCraft headlessly over TCP JSON-RPC (`--no-audio --control 0`) to construct a color-coded multi-bus console, run a 5-stage true-peak-safe cinema mastering chain (`<= -1.0 dBTP`), verify `session.audio_health`, bounce 48 kHz / 24-bit WAV, encode 320 kbps MP3, and launch the finished `.scraft` session cleanly.
 6. **Drop-In Native Plugin Agent & 5-Skill Suite (`plugin.json` + `agents/` + `skills/`):** Ships with the native `angelic-maestro` subagent definition, vector plugin icon (`assets/logo.svg`), workspace rules, and 5 modular `SKILL.md` skills ready for Antigravity, Claude Code, Codex, and custom harnesses.
@@ -27,7 +27,7 @@ flowchart LR
     K["Plugin Skill Suite\n(rules/AGENTS.md · skills/*/SKILL.md)"] --> A
     A --> V["Declarative Blueprint Validator\n& Safe Compiler (Zero exec)"]
     V --> C["Score JSON\n(ConductorMap · Rubato · CC1/CC11)"]
-    C --> D["Native C++17 SFZ Engine\n(Multi-Desk · Cubic · Vibrato)"]
+    C --> D["Native C++20 SFZ Engine\n(Multi-Desk · Cubic · Vibrato)"]
     S["Real Studio Samples\n(Sonatina SFZ · WAV/FLAC)"] --> D
     D --> E["5-Tier Concert Hall IR\n(FFT Depth Convolution)"]
     E --> F["ArtCraft SoundCraft RPC\n(Multi-Bus Console · 5-Stage Master)"]
@@ -113,7 +113,7 @@ Reproducible from [`presets/aeterna_fantasia_ff200.py`](presets/aeterna_fantasia
 git clone git@github.com:loudest/angelic-concerto.git
 cd angelic-concerto
 
-# Compile the native C++17 multi-desk SFZ DSP engine (macOS clang++ / Linux g++)
+# Compile the native C++20 multi-desk SFZ DSP engine (macOS clang++ / Linux g++)
 bash engine/build_engine.sh
 
 # Install the Python package & CLI

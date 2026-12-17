@@ -7,9 +7,9 @@ Angelic Concerto decouples **musical intelligence**, **real-time-quality offline
 - **`OrchTrack`** enforces real instrument pitch compasses (`key_range`), humanizes onset timing and velocity, and writes continuous `CC1` (dynamics/timbre) and `CC11` (expression) swell curves.
 - Output is a portable, inspectable JSON score (`score.json`) specifying tracks, SFZ mappings, acoustic tier assignments, mixer bus routing, EQ strips, key changes, and cue markers.
 
-## Stage 2: Native C++17 Multi-Desk SFZ Engine (`engine/orchestra_engine.cpp` + `renderer.py`)
+## Stage 2: Native C++20 Multi-Desk SFZ Engine (`engine/orchestra_engine.cpp` + `renderer.py`)
 - **`sfz_parser.py`** resolves `#define`, recursive `#include`, `<control>`, `<global>`, `<group>`, `<region>`, velocity/CC1 crossfade zones (`xfin`/`xfout`), round-robin cycling (`seq_position`/`seq_length`), and RIFF `smpl` WAV loop markers. Stereo `.wav` and `.flac` files are cached in RAM via `soundfile`.
-- **`render_sfz_track`** (compiled with `-O3 -std=c++17`) runs across Python `ThreadPoolExecutor` workers (releasing the GIL inside `ctypes`) to synthesize all 38+ tracks simultaneously:
+- **`render_sfz_track`** (compiled with `-O3 -std=c++20`) runs across Python `ThreadPoolExecutor` workers (releasing the GIL inside `ctypes`) to synthesize all 38+ tracks simultaneously:
   - Expands each note into `desks` independent acoustic voices with subtle spread in stage pan, onset timing, detune cents, and delayed vibrato bloom.
   - Uses 4-point Catmull-Rom cubic interpolation for artifact-free resampling (`44.1 kHz -> 48 kHz`) and pitch shifting.
   - Applies equal-power Hann crossfade looping (`3072` samples) so sustained chords hold indefinitely without clicks.

@@ -7,7 +7,7 @@ Drives the full closed-loop symphonic production workflow from a natural-languag
      local LM Studio, or deterministic offline mode (`--provider local`)
   3. Validates musical structure, pitch compasses, and exact sample duration
   4. Compiles the safe declarative blueprint (or runs an existing preset) -> `score.json`
-  5. Renders all real studio-recorded orchestral stems via native C++17 SFZ engine + 5-tier IR
+  5. Renders all real studio-recorded orchestral stems via native C++20 SFZ engine + 5-tier IR
   6. Builds, mixes & masters in ArtCraft SoundCraft (`--no-audio --control 0`)
   7. Runs acoustic & visual QC, self-critiques any failing mastering gates, auto-polishes
      bus headroom if needed, encodes 320 kbps MP3, and emits `MAESTRO_NOTES.md`.
@@ -278,7 +278,7 @@ class AngelicMaestroAgent:
             self._write_maestro_notes(out, bp, report)
             return report
 
-        # 3. Render Real Studio Stems via Native C++17 Engine + 5-Tier Concert Hall IR
+        # 3. Render Real Studio Stems via Native C++20 Engine + 5-Tier Concert Hall IR
         stems_dir = os.path.join(out, "stems")
         render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir)
         report["stems_dir"] = stems_dir

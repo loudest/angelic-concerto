@@ -12,7 +12,7 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
 
 ## Prerequisites
 
-1. Verify the native C++17 SFZ DSP engine is compiled:
+1. Verify the native C++20 SFZ DSP engine is compiled:
    ```bash
    bash engine/build_engine.sh
    ```
@@ -31,7 +31,7 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
      angelic-concerto compose --preset <preset_or_script> --out output/score.json
      ```
 2. **Render Real Multi-Desk Orchestral Stems** *(activate `acoustic-hall-engineer`)*:
-   - Render all stems in parallel across CPU cores via the compiled C++17 engine + 5-tier physical concert hall convolution:
+   - Render all stems in parallel across CPU cores via the compiled C++20 engine + 5-tier physical concert hall convolution:
      ```bash
      angelic-concerto render --score output/score.json --out-dir output/stems
      ```

@@ -18,7 +18,7 @@ flowchart LR
     P --> V["Schema & Musical Validator\n(validator.validate_blueprint)"]
     V -- "Retry with errors" --> P
     V -- "Valid" --> C["Safe Declarative Compiler\n(blueprint_compiler.py -> score.json)"]
-    C --> R["Native C++17 SFZ Engine\n+ 5-Tier Concert Hall IR"]
+    C --> R["Native C++20 SFZ Engine\n+ 5-Tier Concert Hall IR"]
     R --> M["Headless ArtCraft SoundCraft\n(Multi-Bus Mix & 5-Stage Master)"]
     M --> Q["Acoustic & Visual QC\n(qc.py + validator.evaluate_qc_gates)"]
     Q -- "Auto-Polish Bus Deltas\n(Pass 2+)" --> M
