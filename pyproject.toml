@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "angelic-concerto"
-version = "0.2.0"
+version = "0.3.0"
 description = "An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -28,6 +28,7 @@ dependencies = [
     "scipy>=1.9",
     "soundfile>=0.12",
     "matplotlib>=3.6",
+    "Pillow>=9.5",
 ]
 
 [project.urls]

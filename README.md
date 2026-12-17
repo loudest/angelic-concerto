@@ -161,6 +161,18 @@ angelic-concerto sheet --score output/score.json --out-dir output/sheet_music \
 ```
 Pass `--sheet-music` to `angelic-concerto run` or `angelic-concerto agent` to generate sheet music automatically alongside the audio master. Compatible with MuseScore, Dorico, Sibelius, Finale, Logic Pro, and Flat.io.
 
+### Live-Score + SoundCraft Video Export (Portrait Reels & Full-Song Landscape)
+Render synchronized MP4 videos displaying a 3-staff live glowing sheet music score directly above ArtCraft SoundCraft multitrack waveforms, stereo VU meters, a 48-band FFT spectrum analyzer, and the symphonic bus console:
+```bash
+# 45-second Portrait Instagram / TikTok Reel (1080x1920 @ 60 fps, starting at 5:00)
+angelic-concerto video --score output/score.json --stems output/stems --wav output/master_48k24b.wav \
+  --out output/reel_5m00_45s.mp4 --mode portrait --start 300 --duration 45 --fps 60
+
+# Full-Song Landscape Video (2868x1320 flagship ultrawide @ 30 fps, auto-compressed under 200 MB)
+angelic-concerto video --score output/score.json --stems output/stems --wav output/master_48k24b.wav \
+  --out output/full_landscape_under200mb.mp4 --mode landscape --fps 30 --max-size-mb 200
+```
+
 ---
 
 ## Native AI Agent & Compositional Skill Suite
@@ -180,6 +192,7 @@ Angelic Concerto ships as a native **Antigravity / Claude Code Plugin** (`plugin
 | [`jrpg-symphonic-composer`](skills/jrpg-symphonic-composer/SKILL.md) | Multi-tempo `ConductorMap`, rubato, modal harmony, articulation splitting & thematic continuity |
 | [`acoustic-hall-engineer`](skills/acoustic-hall-engineer/SKILL.md) | 200-musician multi-desk humanization, SFZ parsing safety & 5-tier concert hall convolution |
 | [`symphonic-mastering-qc`](skills/symphonic-mastering-qc/SKILL.md) | ArtCraft SoundCraft RPC console routing, 5-stage true-peak-safe mastering & spectrogram QC |
+| [`sheet-music-and-video-export`](skills/sheet-music-and-video-export/SKILL.md) | Engraved sheet music export (MusicXML 4.0, MXL, PDF, MIDI) and synchronized Live-Score + SoundCraft MP4 videos (portrait Reels & landscape full-song with 2-pass size compression) |
 
 To use the agent and skills in your workspace, open this repository directly or install it as a plugin pointing to `https://github.com/loudest/angelic-concerto`.
 

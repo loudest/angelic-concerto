@@ -35,6 +35,7 @@ from angelic_concerto.sheet_music import (
     export_sheet_pdf,
 )
 from angelic_concerto.validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
+from angelic_concerto.video_export import compress_video_to_limit, export_score_video
 
 
 class TestAngelicConcertoHarness(unittest.TestCase):
@@ -255,6 +256,7 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             "Skill: jrpg-symphonic-composer",
             "Skill: acoustic-hall-engineer",
             "Skill: symphonic-mastering-qc",
+            "Skill: sheet-music-and-video-export",
         ):
             self.assertIn(expected, ctx)
 
@@ -363,6 +365,7 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             "jrpg-symphonic-composer",
             "acoustic-hall-engineer",
             "symphonic-mastering-qc",
+            "sheet-music-and-video-export",
         ):
             self.assertTrue(os.path.isfile(os.path.join(repo_root, "skills", skill, "SKILL.md")))
 
@@ -717,6 +720,77 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             with open(os.path.join(agent_dir, "MAESTRO_NOTES.md")) as f:
                 notes = f.read()
             self.assertIn("## Exported Sheet Music", notes)
+
+    def test_video_export_portrait_landscape_and_cli(self):
+        """Verify portrait and landscape Live-Score + SoundCraft MP4 video export via API and CLI."""
+        import subprocess
+        sr = 48000
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            payload = self._make_sample_orchestral_score(score_p)
+            stems_dir = os.path.join(tmp, "stems")
+            os.makedirs(stems_dir, exist_ok=True)
+
+            # Write matching synthetic stereo WAV stems + master WAV for 2.0 seconds
+            n_samp = int(payload["total_samples"])
+            t = np.arange(n_samp, dtype=np.float32) / float(sr)
+            master = np.zeros((n_samp, 2), dtype=np.float32)
+            for idx, tr in enumerate(payload["tracks"]):
+                freq = 220.0 + idx * 55.0
+                sig = (0.12 * np.sin(2.0 * math.pi * freq * t)).astype(np.float32)
+                st = np.stack([sig, sig * 0.9], axis=1)
+                sf.write(os.path.join(stems_dir, tr["filename"]), st, sr, subtype="PCM_16")
+                master += st * 0.25
+            master_wav = os.path.join(tmp, "master.wav")
+            sf.write(master_wav, np.clip(master, -0.8, 0.8), sr, subtype="PCM_24")
+
+            port_mp4 = os.path.join(tmp, "reel.mp4")
+            port_png = os.path.join(tmp, "reel_mid.png")
+            res_p = export_score_video(
+                score_json_path=score_p,
+                stem_dir=stems_dir,
+                master_wav_path=master_wav,
+                out_mp4=port_mp4,
+                mode="portrait",
+                start_sec=0.0,
+                duration_sec=1.0,
+                fps=10,
+                preview_png=port_png,
+            )
+            self.assertEqual((res_p["width"], res_p["height"]), (1080, 1920))
+            self.assertTrue(os.path.isfile(port_mp4))
+            self.assertTrue(os.path.isfile(port_png))
+            self.assertGreater(res_p["size_bytes"], 5000)
+
+            land_mp4 = os.path.join(tmp, "landscape.mp4")
+            cli_main([
+                "video",
+                "--score", score_p,
+                "--stems", stems_dir,
+                "--wav", master_wav,
+                "--out", land_mp4,
+                "--mode", "landscape",
+                "--start", "0",
+                "--duration", "1.0",
+                "--fps", "10",
+            ])
+            self.assertTrue(os.path.isfile(land_mp4))
+
+            # Verify MP4 video/audio streams via ffprobe
+            probe = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_streams", land_mp4],
+                text=True,
+            )
+            self.assertIn("codec_name=h264", probe)
+            self.assertIn("codec_name=aac", probe)
+            self.assertIn("width=2868", probe)
+            self.assertIn("height=1320", probe)
+
+            # Verify 2-pass size compressor produces valid MP4
+            comp_mp4 = os.path.join(tmp, "landscape_comp.mp4")
+            comp = compress_video_to_limit(land_mp4, comp_mp4, max_size_mb=5.0, preset="ultrafast")
+            self.assertTrue(os.path.isfile(comp_mp4))
+            self.assertLess(comp["size_mb"], 5.0)
 
 
 if __name__ == "__main__":

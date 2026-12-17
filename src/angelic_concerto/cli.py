@@ -11,6 +11,7 @@ from .qc import analyze_master
 from .renderer import render_score
 from .sheet_music import export_sheet_music
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
+from .video_export import export_score_video
 
 
 def _repo_root() -> str:
@@ -77,6 +78,21 @@ def main(argv=None):
     p_sh.add_argument("--pdf-layout", default="condensed", choices=["full", "condensed", "piano"], help="Engraved PDF score layout (default: condensed concert score).")
     p_sh.add_argument("--preview-png", action="store_true", help="Also save page 1 of the engraved PDF as a PNG preview.")
 
+    p_vid = sub.add_parser("video", help="Export a synchronized Live-Score + ArtCraft SoundCraft MP4 video (portrait Reel or landscape).")
+    p_vid.add_argument("--score", required=True, help="Input score JSON path.")
+    p_vid.add_argument("--stems", required=True, help="Directory of rendered WAV stems.")
+    p_vid.add_argument("--wav", required=True, help="Master stereo 48 kHz WAV path.")
+    p_vid.add_argument("--out", required=True, help="Output MP4 video path.")
+    p_vid.add_argument("--mode", default="portrait", choices=["portrait", "landscape"], help="Video layout mode (default: portrait 1080x1920; landscape 2868x1320).")
+    p_vid.add_argument("--start", type=float, default=0.0, help="Clip start time in seconds (default: 0.0).")
+    p_vid.add_argument("--duration", type=float, default=None, help="Clip length in seconds (default: full remaining duration).")
+    p_vid.add_argument("--fps", type=int, default=None, help="Frame rate override (default: 60 portrait, 30 landscape).")
+    p_vid.add_argument("--width", type=int, default=None, help="Optional custom output video width (even integer).")
+    p_vid.add_argument("--height", type=int, default=None, help="Optional custom output video height (even integer).")
+    p_vid.add_argument("--max-size-mb", type=float, default=None, help="Optional max MP4 size in MB (runs 2-pass libx264 compression if exceeded).")
+    p_vid.add_argument("--icon", default=None, help="Optional PNG icon path for the DAW header.")
+    p_vid.add_argument("--preview-png", default=None, help="Optional path to save a midpoint verification PNG frame.")
+
     p_run = sub.add_parser("run", help="Run the full autonomous end-to-end pipeline: compose -> render -> mix -> qc -> mp3.")
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
@@ -128,6 +144,22 @@ def main(argv=None):
             formats=args.formats,
             layout=args.layout,
             pdf_layout=args.pdf_layout,
+            preview_png=args.preview_png,
+        )
+    elif args.command == "video":
+        export_score_video(
+            score_json_path=args.score,
+            stem_dir=args.stems,
+            master_wav_path=args.wav,
+            out_mp4=args.out,
+            mode=args.mode,
+            start_sec=args.start,
+            duration_sec=args.duration,
+            fps=args.fps,
+            width=args.width,
+            height=args.height,
+            max_size_mb=args.max_size_mb,
+            icon_path=args.icon,
             preview_png=args.preview_png,
         )
     elif args.command == "run":
