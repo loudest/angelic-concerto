@@ -164,6 +164,24 @@ Angelic Concerto includes three zero-dependency, ABI-identical native SFZ DSP ba
 
 See [Native DSP Engines (Rust, Go, C++20)](docs/NATIVE_ENGINES.md) for full ABI, build, and runtime selection details.
 
+### Configurable N-Size Symphony Orchestra (`16` to `200` Musicians)
+Scale any AI Maestro brief, preset, or `score.json` cleanly to an exact orchestra size `N` (`MIN_SYMPHONY_SIZE = 16` minimum complete 4-family chamber symphony, `MAX_SYMPHONY_SIZE = 200` maximum grand symphony) via `--symphony-size` on `compose`, `render`, `run`, or `agent`:
+
+| Option | Musicians (`N`) | Ensemble Archetype | Strings (Vln I/II, Vla, Cel, Bass) | Multi-Desk & Acoustic Profile |
+| :--- | :---: | :--- | :--- | :--- |
+| *(min)* | `16` | Minimum Chamber Symphony | `7` (`2 / 2 / 1 / 1 / 1`) | 1 desk, tight chamber seating & acoustics |
+| `small` | `30` | Classical / Chamber Symphony | `18` (`6 / 4 / 3 / 3 / 2`) | 1 desk, intimate stage spread, no cathedral organ/choir |
+| `medium` | `60` | Film / Studio Scoring Symphony | `34` (`10 / 8 / 6 / 6 / 4`) | 2 desks, balanced studio orchestral seating |
+| `large` | `100` | Full Modern Concert Philharmonic | `60` (`16 / 14 / 12 / 10 / 8`) | 2 desks, full concert hall philharmonic width |
+| `x-large` | `200` | Monumental Grand Symphony + Choir | `120` (`32 / 28 / 24 / 20 / 16`) | 2-3 desks, full Suntory / Abbey Road 200-piece scale |
+| Custom `N` | `16..200` | Any exact integer `N` (e.g. `45`, `80`, `150`) | Exact Hamilton-apportioned roster summing to `N` | Smoothly interpolated desks, spread, detune, timing & hall wet |
+
+```bash
+angelic-concerto agent "5-minute winter starlight symphony" --provider local --symphony-size large --out-dir output/winter_100
+angelic-concerto compose --preset chronicles_of_the_mana_tree --out output/chronicles_medium.json --symphony-size medium
+angelic-concerto run --preset aeterna_fantasia_ff200 --out-dir output/aeterna_75 --symphony-size 75
+```
+
 ### Sheet Music Export (MusicXML, MXL, Engraved PDF, MIDI)
 Export any compiled `score.json` into printable and editable orchestral sheet music, including custom PDF page sizes (`letter`, `a4`, `a4-landscape`, `a3`, `tabloid`, `concert`, `conductor`, `ipad`, or custom `WxH` in inches/mm/cm/pt):
 ```bash

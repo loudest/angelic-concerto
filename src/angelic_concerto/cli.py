@@ -2,6 +2,7 @@
 
 import argparse
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from .qc import analyze_master
 from .renderer import render_score
 from .sheet_music import export_sheet_music
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
+from .symphony_size import scale_score_for_symphony_size
 from .video_export import export_score_video
 
 
@@ -48,6 +50,7 @@ def main(argv=None):
     p_comp = sub.add_parser("compose", help="Generate a score JSON from a compositional preset.")
     p_comp.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or path to Python script.")
     p_comp.add_argument("--out", required=True, help="Output score JSON path.")
+    p_comp.add_argument("--symphony-size", default=None, help="Orchestra size: small (30), medium (60), large (100), x-large (200), or integer 16..200.")
 
     p_ren = sub.add_parser("render", help="Render all orchestral stems via the native Rust/Go/C++20 SFZ engine + 5-tier hall IR.")
     p_ren.add_argument("--score", required=True, help="Input score JSON path.")
@@ -56,6 +59,7 @@ def main(argv=None):
     p_ren.add_argument("--only", nargs="*", default=None, help="Optional subset of stem filenames to re-render.")
     p_ren.add_argument("--workers", type=int, default=8, help="Parallel CPU render threads.")
     p_ren.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp; or set ANGELIC_ENGINE_BACKEND).")
+    p_ren.add_argument("--symphony-size", default=None, help="Optional orchestra size scaling override: small (30), medium (60), large (100), x-large (200), or integer 16..200.")
 
     p_mix = sub.add_parser("mix", help="Assemble multi-bus console in ArtCraft SoundCraft and bounce 48k/24b master.")
     p_mix.add_argument("--score", required=True, help="Input score JSON path.")
@@ -105,6 +109,7 @@ def main(argv=None):
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_run.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp).")
+    p_run.add_argument("--symphony-size", default=None, help="Orchestra size: small (30), medium (60), large (100), x-large (200), or integer 16..200.")
     p_run.add_argument("--sheet-music", action="store_true", help="Also export MusicXML, MXL, PDF, and MIDI sheet music.")
     p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
@@ -117,6 +122,7 @@ def main(argv=None):
     p_ag.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_ag.add_argument("--soundcraft-bin", default=None, help="Override ArtCraft SoundCraft binary path.")
     p_ag.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp).")
+    p_ag.add_argument("--symphony-size", default=None, help="Orchestra size: small (30), medium (60), large (100), x-large (200), or integer 16..200.")
     p_ag.add_argument("--plan-only", action="store_true", help="Stop after planning, validating, and compiling score.json.")
     p_ag.add_argument("--skip-mix", action="store_true", help="Render stems but skip ArtCraft SoundCraft mixing.")
     p_ag.add_argument("--sheet-music", action="store_true", help="Export MusicXML, MXL, PDF, and MIDI sheet music alongside the score.")
@@ -134,9 +140,21 @@ def main(argv=None):
         subprocess.run(cmd, check=True)
     elif args.command == "compose":
         mod = _load_preset_module(args.preset)
-        mod.compose(args.out)
+        spec = mod.compose(args.out)
+        if args.symphony_size is not None:
+            spec = scale_score_for_symphony_size(spec, args.symphony_size)
+            with open(args.out, "w", encoding="utf-8") as f:
+                json.dump(spec, f)
     elif args.command == "render":
-        render_score(args.score, out_dir=args.out_dir, sso_dir=args.sso_dir, only_tracks=args.only, max_workers=args.workers, backend=args.backend)
+        render_score(
+            args.score,
+            out_dir=args.out_dir,
+            sso_dir=args.sso_dir,
+            only_tracks=args.only,
+            max_workers=args.workers,
+            backend=args.backend,
+            symphony_size=args.symphony_size,
+        )
     elif args.command == "mix":
         build_and_bounce_session(args.score, args.stems, args.session, args.wav, soundcraft_bin=args.soundcraft_bin)
         if args.mp3:
@@ -187,6 +205,10 @@ def main(argv=None):
         png_p = os.path.join(out, "master_qc.png")
         mod = _load_preset_module(args.preset)
         spec = mod.compose(score_p)
+        if args.symphony_size is not None:
+            spec = scale_score_for_symphony_size(spec, args.symphony_size)
+            with open(score_p, "w", encoding="utf-8") as f:
+                json.dump(spec, f)
         if args.sheet_music:
             export_sheet_music(score_p, out_dir=os.path.join(out, "sheet_music"))
         render_score(score_p, out_dir=stems_p, sso_dir=args.sso_dir, backend=args.backend)
@@ -203,6 +225,7 @@ def main(argv=None):
             sso_dir=args.sso_dir,
             soundcraft_bin=args.soundcraft_bin,
             engine_backend=args.backend,
+            symphony_size=args.symphony_size,
         )
         report = maestro.run(
             brief=args.brief,
@@ -212,8 +235,11 @@ def main(argv=None):
             open_gui=args.open,
             max_qc_passes=args.max_qc_passes,
             export_sheet=args.sheet_music,
+            symphony_size=args.symphony_size,
         )
-        print(f"Maestro completed '{report['title']}' ({report['duration_sec']:.1f}s, {report['track_count']} stems) -> {args.out_dir}")
+        sz = report.get("symphony_size") or {}
+        sz_lbl = f", {sz.get('musicians', 200)}-piece {sz.get('tier', 'x-large')}" if sz else ""
+        print(f"Maestro completed '{report['title']}' ({report['duration_sec']:.1f}s, {report['track_count']} stems{sz_lbl}) -> {args.out_dir}")
 
 
 if __name__ == "__main__":

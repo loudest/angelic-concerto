@@ -18,7 +18,7 @@ import json
 import os
 import re
 import urllib.request
-from typing import Dict, Optional
+from typing import Dict, Optional, Union
 
 from .blueprint_compiler import compile_blueprint_to_score
 from .qc import analyze_master
@@ -30,6 +30,7 @@ from .soundcraft_bridge import (
     encode_mp3,
     open_session_in_soundcraft,
 )
+from .symphony_size import MAX_SYMPHONY_SIZE, MIN_SYMPHONY_SIZE, parse_symphony_size
 from .validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
 
 
@@ -38,6 +39,7 @@ BLUEPRINT_SCHEMA_PROMPT = """Return ONLY valid JSON (no markdown fences) matchin
   "title": "Concise Symphonic Title",
   "album": "Album Name",
   "genre": "Orchestral Soundtrack",
+  "symphony_size": 200,
   "conductor_notes": "2-3 sentences explaining the thematic arc, soloists, and key lifts.",
   "movements": [
     {
@@ -54,6 +56,7 @@ BLUEPRINT_SCHEMA_PROMPT = """Return ONLY valid JSON (no markdown fences) matchin
     }
   ]
 }
+Allowed symphony_size values: integer in [16, 200] or preset ("small"=30, "medium"=60, "large"=100, "x-large"=200).
 Allowed chord symbols: i, IV_dor, bVI, bVII, bIII, iv, V7, v, bII, II7, IMaj, vi, iii, VMaj, IVMaj, trit.
 Ensure melody MIDI pitches are in [48, 88] and beat offsets span 4-8 bars cleanly.
 Choose clean integer BPMs so total movement durations match the user's requested length."""
@@ -203,11 +206,25 @@ class LLMClient:
             ]
 
         short_brief = brief_clean[:60].rsplit(" ", 1)[0].strip() if len(brief_clean) > 60 else brief_clean
+        bp_size: Union[int, str] = 200
+        m_sz = re.search(r"\b(\d+)\s*[-]?\s*(?:piece|pieces|person|musicians?|players?)\b", low)
+        if m_sz:
+            cand_n = int(m_sz.group(1))
+            bp_size = max(MIN_SYMPHONY_SIZE, min(MAX_SYMPHONY_SIZE, cand_n))
+        elif re.search(r"\b(?:x-?large|extra[- ]large)\b", low):
+            bp_size = 200
+        elif re.search(r"\b(?:small|chamber)\b", low):
+            bp_size = 30
+        elif re.search(r"\b(?:medium|studio)\b", low):
+            bp_size = 60
+        elif re.search(r"\b(?:large|philharmonic)\b", low):
+            bp_size = 100
         return {
             "title": f"Angelic Concerto: {short_brief.title()}",
             "album": "Angelic Concerto Autonomous Suite",
             "genre": "Orchestral Symphonic Soundtrack",
-            "conductor_notes": f"Autonomously planned multi-movement 200-piece symphonic suite for brief: '{brief_clean}'.",
+            "symphony_size": bp_size,
+            "conductor_notes": f"Autonomously planned multi-movement {bp_size}-piece symphonic suite for brief: '{brief_clean}'.",
             "movements": movements,
         }
 
@@ -217,11 +234,13 @@ class AngelicMaestroAgent:
 
     def __init__(self, provider: str = "local", model: Optional[str] = None,
                  base_url: Optional[str] = None, sso_dir: Optional[str] = None,
-                 soundcraft_bin: Optional[str] = None, engine_backend: Optional[str] = None):
+                 soundcraft_bin: Optional[str] = None, engine_backend: Optional[str] = None,
+                 symphony_size: Optional[Union[int, str]] = None):
         self.llm = LLMClient(provider=provider, model=model, base_url=base_url)
         self.sso_dir = sso_dir
         self.soundcraft_bin = soundcraft_bin
         self.engine_backend = engine_backend
+        self.symphony_size = symphony_size
         self.skill_context = load_skill_context()
 
     def plan_blueprint(self, brief: str, max_retries: int = 2) -> dict:
@@ -243,20 +262,27 @@ class AngelicMaestroAgent:
         raise RuntimeError(f"Agent failed to produce a valid blueprint after retries: {last_errs}")
 
     def run(self, brief: str, out_dir: str, render_audio: bool = True, mix_soundcraft: bool = True,
-            open_gui: bool = False, max_qc_passes: int = 2, export_sheet: bool = False) -> dict:
+            open_gui: bool = False, max_qc_passes: int = 2, export_sheet: bool = False,
+            symphony_size: Optional[Union[int, str]] = None) -> dict:
         """Execute the full autonomous Plan -> Compile -> (Sheet) -> Render -> Mix -> QC -> Auto-Polish loop."""
         out = os.path.abspath(out_dir)
         os.makedirs(out, exist_ok=True)
 
+        size_override = symphony_size if symphony_size is not None else self.symphony_size
+        if size_override is not None:
+            parse_symphony_size(size_override)
+
         # 1. Plan & Validate Blueprint
         bp = self.plan_blueprint(brief)
+        if size_override is not None:
+            bp["symphony_size"] = parse_symphony_size(size_override)[0]
         bp_path = os.path.join(out, "blueprint.json")
         with open(bp_path, "w") as f:
             json.dump(bp, f, indent=2)
 
-        # 2. Compile Safe Declarative Blueprint -> 200-Person Score JSON
+        # 2. Compile Safe Declarative Blueprint -> Scaled N-Piece Score JSON
         score_path = os.path.join(out, "score.json")
-        score = compile_blueprint_to_score(bp, score_path)
+        score = compile_blueprint_to_score(bp, score_path, symphony_size=size_override)
         score_errs = validate_score_payload(score)
         if score_errs:
             raise RuntimeError(f"Compiled score failed validation: {score_errs}")
@@ -265,6 +291,7 @@ class AngelicMaestroAgent:
             "brief": brief,
             "provider": self.llm.provider,
             "title": bp["title"],
+            "symphony_size": score.get("symphony_size"),
             "blueprint_path": bp_path,
             "score_path": score_path,
             "duration_sec": score["total_seconds"],
@@ -338,11 +365,14 @@ class AngelicMaestroAgent:
     def _write_maestro_notes(self, out_dir: str, bp: dict, report: dict):
         with open(os.path.join(out_dir, "agent_session_report.json"), "w") as f:
             json.dump(report, f, indent=2)
+        sz = report.get("symphony_size") or {}
+        sz_str = f"{sz.get('musicians', 200)} musicians ({sz.get('tier', 'x-large')})" if sz else "200 musicians (x-large)"
         lines = [
             f"# {bp['title']}",
             "",
             f"- **Brief:** {report['brief']}",
             f"- **Provider:** `{report['provider']}`",
+            f"- **Symphony Size:** `{sz_str}`",
             f"- **Duration:** `{report['duration_sec']:.3f} s` | **Stems:** `{report['track_count']}`",
             f"- **Conductor Notes:** {bp.get('conductor_notes', '')}",
             "",

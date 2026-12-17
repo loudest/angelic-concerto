@@ -10,7 +10,12 @@ description: >-
 
 Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-musician Suntory Hall / Abbey Road Studio 1 recording using the ABI-compatible native SFZ DSP engine (`engine/rust` 1st priority, `engine/go` 2nd priority, `engine/orchestra_engine.cpp` 3rd priority), `sfz_parser.py`, and `acoustics.py`.
 
-## Ensemble Scaling Rules (200-Person Acoustics)
+## Ensemble Scaling Rules (16 to 200 Musicians)
+
+0. **N-Size Symphony Presets (`symphony_size.py` / `--symphony-size`)**:
+   - Range: `MIN_SYMPHONY_SIZE = 16` (minimum complete 4-family chamber symphony) to `MAX_SYMPHONY_SIZE = 200` (`x-large` grand symphony).
+   - Named presets: `small` (`30`), `medium` (`60`), `large` (`100`), `x-large` (`200`), or any integer `N` in `[16, 200]`.
+   - Scales multi-desk counts (`1` desk for small/chamber, `2` for medium/large 60-120, `3` for x-large 121-200 strings), `pan_spread`, `detune_cents`, `timing_ms`, and `hall_wet_scale` smoothly while keeping soloists at `1` desk.
 
 1. **Multi-Desk Divisi Layering (`desks`)**:
    - **Large String Sections (20–32 players):** `desks=3`, `pan_spread=0.16..0.20`, `detune_cents=4.5..5.2`. Use `timing_ms=13..14` on legato swells and tighter `timing_ms=5.5..6.0` on staccato ostinatos so rhythmic attacks stay razor-sharp.

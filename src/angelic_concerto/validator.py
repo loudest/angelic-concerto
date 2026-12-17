@@ -2,6 +2,8 @@
 
 from typing import Dict, List, Tuple
 
+from .symphony_size import parse_symphony_size
+
 VALID_CHORD_KEYS = {
     "i", "IV_dor", "bVI", "bVII", "bIII", "iv", "V7", "v",
     "bII", "II7", "IMaj", "vi", "iii", "VMaj", "IVMaj", "trit",
@@ -17,6 +19,11 @@ def validate_blueprint(bp: dict) -> List[str]:
         return ["Blueprint must be a JSON object."]
     if not bp.get("title"):
         errors.append("Missing required top-level `title`.")
+    if bp.get("symphony_size") is not None:
+        try:
+            parse_symphony_size(bp["symphony_size"])
+        except ValueError as exc:
+            errors.append(f"Invalid `symphony_size`: {exc}")
     movements = bp.get("movements")
     if not isinstance(movements, list) or len(movements) == 0:
         errors.append("Blueprint must define a non-empty `movements` list.")

@@ -1,6 +1,20 @@
-# 200-Person Orchestration & Acoustic Guide
+# N-Size Symphonic Orchestration & Acoustic Guide (16 to 200 Musicians)
 
-## Symphonic Seating & Bus Topology
+## Configurable Symphony Sizes (`--symphony-size`)
+
+Angelic Concerto supports any orchestra size `N` from **`16` (minimum 4-family Chamber Symphony)** up to **`200` (maximum Monumental Grand Symphony + Double Choir)**:
+
+| Preset | Musicians (`N`) | Strings | Winds | Brass | Percussion | Keys/Harp | Choir/Organ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| *(min)* | `16` | `7` (`2/2/1/1/1`) | `4` | `3` | `1` | `1` | `0` |
+| `small` | `30` | `18` (`6/4/3/3/2`) | `4` | `5` | `1` | `2` | `0` |
+| `medium` | `60` | `34` (`10/8/6/6/4`) | `8` | `10` | `3` | `3` | `2` |
+| `large` | `100` | `60` (`16/14/12/10/8`) | `12` | `15` | `5` | `4` | `4` |
+| `x-large` | `200` | `120` (`32/28/24/20/16`) | `12` | `22` | `6` | `4` | `36` |
+
+Any intermediate integer `N` in `[16, 200]` is smoothly Hamilton-apportioned so section counts sum strictly to `N`, while multi-desk divisi counts (`1..3`), stage panning spread, unison detune cents, timing jitter, and hall wetness scale proportionally.
+
+## Symphonic Seating & Bus Topology (200-Piece `x-large` Reference)
 
 | Bus | Tracks | Seating Tier | Panning Arc |
 | :--- | :--- | :--- | :--- |

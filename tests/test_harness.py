@@ -41,6 +41,14 @@ from angelic_concerto.sheet_music import (
     export_sheet_pdf,
     parse_pdf_page_size,
 )
+from angelic_concerto.symphony_size import (
+    MAX_SYMPHONY_SIZE,
+    MIN_SYMPHONY_SIZE,
+    SYMPHONY_SIZE_PRESETS,
+    build_symphony_profile,
+    parse_symphony_size,
+    scale_score_for_symphony_size,
+)
 from angelic_concerto.validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
 from angelic_concerto.video_export import (
     compress_video_to_limit,
@@ -1028,6 +1036,104 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             )
             self.assertIn("width=640", probe_sq)
             self.assertIn("height=640", probe_sq)
+
+    def test_n_size_symphony_presets_scaling_and_cli(self):
+        """Verify N-size symphony (16..200), presets (small/medium/large=100/x-large=200), compiler, validator & CLI."""
+        self.assertEqual(MIN_SYMPHONY_SIZE, 16)
+        self.assertEqual(MAX_SYMPHONY_SIZE, 200)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["small"], 30)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["medium"], 60)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["large"], 100)
+        self.assertEqual(SYMPHONY_SIZE_PRESETS["x-large"], 200)
+
+        self.assertEqual(parse_symphony_size("small"), (30, "small"))
+        self.assertEqual(parse_symphony_size("medium"), (60, "medium"))
+        self.assertEqual(parse_symphony_size("large"), (100, "large"))
+        self.assertEqual(parse_symphony_size("x-large"), (200, "x-large"))
+        self.assertEqual(parse_symphony_size("xl"), (200, "x-large"))
+        self.assertEqual(parse_symphony_size("large=100"), (100, "large"))
+        self.assertEqual(parse_symphony_size("75-piece"), (75, "medium"))
+        self.assertEqual(parse_symphony_size(16), (16, "small"))
+
+        # Reject out-of-range and invalid values
+        for bad in (0, 8, 15, 201, 500, "tiny", True):
+            with self.assertRaises(ValueError):
+                parse_symphony_size(bad)
+
+        # Verify every single integer N in [16, 200] sums strictly to N with monotonic acoustic scales
+        prev_wet = 0.0
+        for n in range(MIN_SYMPHONY_SIZE, MAX_SYMPHONY_SIZE + 1):
+            prof = build_symphony_profile(n)
+            self.assertEqual(prof["musicians"], n)
+            self.assertEqual(sum(prof["sections"].values()), n)
+            self.assertGreaterEqual(prof["scales"]["hall_wet"], prev_wet)
+            prev_wet = prof["scales"]["hall_wet"]
+
+        # Blueprint validation accepts valid symphony_size and rejects out-of-range
+        base_bp = {
+            "title": "Chamber Starlight",
+            "symphony_size": "large",
+            "movements": [
+                {"name": "I. Prelude", "bars": 4, "bpm": 80, "style": "pastoral", "chords": ["i", "bVI", "bVII", "i"]}
+            ],
+        }
+        self.assertEqual(validate_blueprint(base_bp), [])
+        bad_bp = dict(base_bp, symphony_size=12)
+        self.assertTrue(any("symphony_size" in e for e in validate_blueprint(bad_bp)))
+        bad_bp_hi = dict(base_bp, symphony_size=250)
+        self.assertTrue(any("symphony_size" in e for e in validate_blueprint(bad_bp_hi)))
+
+        # Compile and verify acoustic/track scaling across small, medium, large, x-large, and custom N
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = {}
+            for key in (16, "small", "medium", "large", "x-large"):
+                out_p = os.path.join(tmp, f"score_{key}.json")
+                sc = compile_blueprint_to_score(base_bp, out_p, symphony_size=key)
+                self.assertEqual(validate_score_payload(sc), [])
+                scores[key] = sc
+
+            # Small (30) trims cathedral choir/organ; min (16) is tightest chamber ensemble; x-large has full 27 tracks
+            self.assertLess(len(scores[16]["tracks"]), len(scores["small"]["tracks"]))
+            self.assertLess(len(scores["small"]["tracks"]), len(scores["medium"]["tracks"]))
+            self.assertEqual(len(scores["x-large"]["tracks"]), 27)
+            self.assertEqual(scores["large"]["symphony_size"]["musicians"], 100)
+            self.assertEqual(scores["x-large"]["symphony_size"]["musicians"], 200)
+
+            # Verify Violins I desk count and player-count label scale accurately across tiers
+            def find_vln1(sc):
+                return next(t for t in sc["tracks"] if "violins1_legato" in t["filename"])
+
+            self.assertEqual(find_vln1(scores["small"])["desks"], 1)
+            self.assertIn("(6p)", find_vln1(scores["small"])["display_name"])
+            self.assertEqual(find_vln1(scores["large"])["desks"], 2)
+            self.assertIn("(16p)", find_vln1(scores["large"])["display_name"])
+            self.assertEqual(find_vln1(scores["x-large"])["desks"], 3)
+            self.assertIn("(32p)", find_vln1(scores["x-large"])["display_name"])
+
+            # Verify CLI `compose --symphony-size` and `agent --plan-only --symphony-size`
+            comp_p = os.path.join(tmp, "chronicles_large.json")
+            cli_main(["compose", "--preset", "chronicles_of_the_mana_tree", "--out", comp_p, "--symphony-size", "large"])
+            with open(comp_p) as f:
+                c_sc = json.load(f)
+            self.assertEqual(c_sc["symphony_size"]["musicians"], 100)
+            self.assertEqual(c_sc["symphony_size"]["tier"], "large")
+
+            ag_dir = os.path.join(tmp, "agent_48")
+            cli_main([
+                "agent",
+                "4-minute autumn forest symphony",
+                "--provider", "local",
+                "--plan-only",
+                "--symphony-size", "48",
+                "--out-dir", ag_dir,
+            ])
+            with open(os.path.join(ag_dir, "score.json")) as f:
+                ag_sc = json.load(f)
+            self.assertEqual(ag_sc["symphony_size"]["musicians"], 48)
+            self.assertEqual(sum(ag_sc["symphony_size"]["sections"].values()), 48)
+            with open(os.path.join(ag_dir, "MAESTRO_NOTES.md")) as f:
+                notes = f.read()
+            self.assertIn("48 musicians", notes)
 
 
 if __name__ == "__main__":

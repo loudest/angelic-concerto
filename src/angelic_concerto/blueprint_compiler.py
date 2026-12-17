@@ -1,7 +1,10 @@
-"""Safe declarative Symphonic Blueprint -> 27-Track 200-Person Score Compiler."""
+"""Safe declarative Symphonic Blueprint -> N-Size (16..200) Symphonic Score Compiler."""
 
+import json
 import math
 import random
+from typing import Optional, Union
+
 from .composer import (
     SYMPHONIC_CHORDS,
     ConductorMap,
@@ -11,6 +14,7 @@ from .composer import (
     place_melody,
     write_score_project,
 )
+from .symphony_size import build_symphony_profile, scale_score_for_symphony_size
 
 # Extended chord aliases so blueprints can use either Chrono/Mana or Final Fantasy symbols
 BLUEPRINT_CHORDS = dict(SYMPHONIC_CHORDS)
@@ -65,12 +69,19 @@ DEFAULT_MELODIES = {
 }
 
 
-def compile_blueprint_to_score(blueprint: dict, out_json: str, seed: int = 2026) -> dict:
+def compile_blueprint_to_score(
+    blueprint: dict,
+    out_json: str,
+    seed: int = 2026,
+    symphony_size: Optional[Union[int, str]] = None,
+) -> dict:
     """
-    Safely compile a declarative AI-authored Symphonic Blueprint JSON into a full
-    200-person Sonatina Symphonic Orchestra score.json (zero arbitrary code exec).
+    Safely compile a declarative AI-authored Symphonic Blueprint JSON into a scaled
+    N-musician (16..200) Sonatina Symphonic Orchestra score.json (zero arbitrary code exec).
     """
     rng = random.Random(seed)
+    resolved_size_arg = symphony_size if symphony_size is not None else blueprint.get("symphony_size")
+    size_profile = build_symphony_profile(resolved_size_arg)
     movements = blueprint["movements"]
 
     seg_tuples = []
@@ -289,7 +300,7 @@ def compile_blueprint_to_score(blueprint: dict, out_json: str, seed: int = 2026)
 
     markers.append({"sec": cm.total_seconds, "name": f"End ({int(cm.total_seconds//60)}:{cm.total_seconds%60:06.3f})"})
 
-    return write_score_project(
+    payload = write_score_project(
         out_json,
         title=blueprint["title"],
         conductor=cm,
@@ -298,8 +309,13 @@ def compile_blueprint_to_score(blueprint: dict, out_json: str, seed: int = 2026)
         markers=markers,
         metadata={
             "title": blueprint["title"],
-            "artist": "Angelic Concerto — Autonomous AI Maestro",
+            "artist": "Angelic Concerto - Autonomous AI Maestro",
             "album": blueprint.get("album", "Angelic Concerto AI Symphonies"),
             "genre": blueprint.get("genre", "Orchestral Concert Grand"),
+            "symphony_size": f"{size_profile['musicians']} ({size_profile['tier']})",
         },
     )
+    payload = scale_score_for_symphony_size(payload, resolved_size_arg)
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    return payload

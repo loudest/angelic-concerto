@@ -48,6 +48,7 @@ angelic-concerto agent "<user brief>" \
   --open
 ```
 - Supported `--provider` values: `gemini`, `openai`, `anthropic`, `lmstudio`, or offline zero-key `local`.
+- Pass `--symphony-size small|medium|large|x-large|<16..200>` (`small=30`, `medium=60`, `large=100`, `x-large=200`, minimum `16`, maximum `200`) to scale the orchestra roster, multi-desk counts, stage spread, intonation, and hall wetness to any ensemble size.
 - Add `--plan-only` to generate and validate `blueprint.json`, `score.json`, and `MAESTRO_NOTES.md` before rendering audio.
 - Add `--sheet-music` (or run `angelic-concerto sheet --score <score.json> --out-dir <dir> --page-size a4|11x17|210x297mm`) to export orchestral sheet music in MusicXML 4.0 (`.musicxml`), compressed `.mxl`, printable engraved `.pdf` (`full`, `condensed`, or `piano` layout at standard or custom page dimensions), and multi-track `.mid`.
 - Run `angelic-concerto video --score <score.json> --stems <stems_dir> --wav <master.wav> --out <video.mp4>` with `--dimensions WxH` (e.g. `1920x1080`, `1080x1350`, `1080x1080`, `3840x2160`, `iphone18-ultra`, `reel`, `4:5`, `4k`), optional `--width`/`--height`, `--fit contain|cover|stretch`, `--start`, `--duration`, `--fps`, and `--max-size-mb` to export synchronized Live-Score + ArtCraft SoundCraft videos for any screen or platform.

@@ -52,6 +52,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 | **Offline Deterministic** | `--provider local` | *(none)* | built-in planner |
 
 ### Useful Workflow Flags
+- `--symphony-size <small|medium|large|x-large|16..200>`: Scale the symphony to an exact musician count (`min=16`, `small=30`, `medium=60`, `large=100`, `x-large=200` max).
 - `--plan-only`: Plan, validate, and compile `blueprint.json`, `score.json`, `agent_session_report.json`, and `MAESTRO_NOTES.md` in <1 second without rendering audio.
 - `--skip-mix`: Render all 48 kHz / 24-bit orchestral stems without invoking ArtCraft SoundCraft.
 - `--max-qc-passes N`: Control maximum closed-loop QC auto-polish iterations (default `2`).
@@ -68,7 +69,8 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
   "title": "Echoes of the Crystal Glacier",
   "album": "Angelic Concerto Autonomous Suite",
   "genre": "Orchestral Soundtrack",
-  "conductor_notes": "Three contrasting tempos rising from solitary piano and flute to a 200-piece D-major apotheosis.",
+  "symphony_size": 100,
+  "conductor_notes": "Three contrasting tempos rising from solitary piano and flute to a 100-piece D-major apotheosis.",
   "movements": [
     {
       "name": "I. Snowfall Prelude",
@@ -88,7 +90,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 
 - **Allowed `style` archetypes:** `pastoral`, `forest`, `omen`, `adventure`, `battle`, `nocturne`, `triumph`, `epilogue`.
 - **Allowed `chords`:** `i`, `IV_dor`, `bVI`, `bVII`, `bIII`, `iv`, `V7`, `v`, `bII`, `II7`, `IMaj`, `vi`, `iii`, `VMaj`, `IVMaj`, `trit`.
-- **Ranges:** `bpm` in `[40, 200]`, `bars` in `[2, 64]`, melody MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
+- **Ranges:** `symphony_size` in `[16, 200]` (or `"small"`, `"medium"`, `"large"`, `"x-large"`), `bpm` in `[40, 200]`, `bars` in `[2, 64]`, melody MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
 - **Concert Hall Tail Guarantee:** When the final movement has `bars >= 4`, `blueprint_compiler.py` automatically reserves the final bar for natural hall reverb decay to silence (`<= -55 dBFS`).
 
 ---

@@ -15,6 +15,7 @@ from scipy.signal import butter, sosfilt
 
 from .acoustics import apply_hall_convolution, build_concert_hall_irs
 from .sfz_parser import load_sample_cached, parse_sfz
+from .symphony_size import scale_score_for_symphony_size
 
 # Musical role-based headroom, stage-ER scaling, and Mid/Side stereo width profiles.
 # "ensemble" preserves 100% exact legacy `target_db` normalization for backwards compatibility;
@@ -430,11 +431,15 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
 
 def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
-                 only_tracks=None, max_workers: int = 8, backend: Optional[str] = None):
+                 only_tracks=None, max_workers: int = 8, backend: Optional[str] = None,
+                 symphony_size=None):
     """Render all (or selected) tracks in a score JSON into 48 kHz / 24-bit stereo stems."""
     t_all = time.time()
     with open(score_json_path, "r") as f:
         spec = json.load(f)
+
+    if symphony_size is not None:
+        spec = scale_score_for_symphony_size(spec, symphony_size)
 
     sr = int(spec["sample_rate"])
     total_frames = int(spec["total_samples"])
@@ -450,7 +455,9 @@ def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
     binfo = get_engine_backend_info(backend=backend)
     hall_irs = build_concert_hall_irs(sr)
     workers = min(max_workers, os.cpu_count() or 4, max(1, len(tracks)))
-    print(f"Rendering {len(tracks)} real symphonic stems via [{binfo['backend']}] ({workers} threads, {total_frames/sr:.1f}s @ {sr} Hz)...")
+    sz_info = spec.get("symphony_size")
+    sz_tag = f", {sz_info['musicians']}-piece {sz_info['tier']}" if isinstance(sz_info, dict) and "musicians" in sz_info else ""
+    print(f"Rendering {len(tracks)} real symphonic stems via [{binfo['backend']}]{sz_tag} ({workers} threads, {total_frames/sr:.1f}s @ {sr} Hz)...")
 
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
