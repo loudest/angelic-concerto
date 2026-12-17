@@ -76,22 +76,27 @@ def main(argv=None):
     p_sh.add_argument("--formats", nargs="+", default=["musicxml", "mxl", "pdf", "mid"], choices=["musicxml", "mxl", "pdf", "mid"], help="Output sheet music formats.")
     p_sh.add_argument("--layout", default="full", choices=["full", "condensed", "piano"], help="MusicXML/MXL score layout (default: full orchestral score).")
     p_sh.add_argument("--pdf-layout", default="condensed", choices=["full", "condensed", "piano"], help="Engraved PDF score layout (default: condensed concert score).")
+    p_sh.add_argument("--page-size", default=None, help="Optional custom PDF page size preset (letter, a4, a4-landscape, a3, tabloid, concert, conductor, ipad) or WxH (e.g. 11x17, 9x12in, 210x297mm).")
+    p_sh.add_argument("--page-width", type=float, default=None, help="Optional custom PDF page width in inches.")
+    p_sh.add_argument("--page-height", type=float, default=None, help="Optional custom PDF page height in inches.")
     p_sh.add_argument("--preview-png", action="store_true", help="Also save page 1 of the engraved PDF as a PNG preview.")
 
-    p_vid = sub.add_parser("video", help="Export a synchronized Live-Score + ArtCraft SoundCraft MP4 video (portrait Reel or landscape).")
+    p_vid = sub.add_parser("video", help="Export a synchronized Live-Score + ArtCraft SoundCraft MP4 video (portrait, landscape, or custom dimensions).")
     p_vid.add_argument("--score", required=True, help="Input score JSON path.")
     p_vid.add_argument("--stems", required=True, help="Directory of rendered WAV stems.")
     p_vid.add_argument("--wav", required=True, help="Master stereo 48 kHz WAV path.")
     p_vid.add_argument("--out", required=True, help="Output MP4 video path.")
-    p_vid.add_argument("--mode", default="portrait", choices=["portrait", "landscape"], help="Video layout mode (default: portrait 1080x1920; landscape 2868x1320).")
+    p_vid.add_argument("--mode", default="auto", choices=["auto", "portrait", "landscape"], help="Video layout mode (default: auto matches custom dimensions, or portrait 1080x1920; landscape 2868x1320).")
+    p_vid.add_argument("--dimensions", "--size", dest="dimensions", default=None, help="Custom output dimensions WxH (e.g. 1920x1080, 1080x1350, 1080x1080, 3840x2160) or preset (reel, iphone18-ultra, 1080p, 1440p, 4k, cinema, square, 4:5).")
     p_vid.add_argument("--start", type=float, default=0.0, help="Clip start time in seconds (default: 0.0).")
     p_vid.add_argument("--duration", type=float, default=None, help="Clip length in seconds (default: full remaining duration).")
     p_vid.add_argument("--fps", type=int, default=None, help="Frame rate override (default: 60 portrait, 30 landscape).")
-    p_vid.add_argument("--width", type=int, default=None, help="Optional custom output video width (even integer).")
-    p_vid.add_argument("--height", type=int, default=None, help="Optional custom output video height (even integer).")
+    p_vid.add_argument("--width", type=int, default=None, help="Optional custom output video width (even integer; alone scales height proportionally).")
+    p_vid.add_argument("--height", type=int, default=None, help="Optional custom output video height (even integer; alone scales width proportionally).")
+    p_vid.add_argument("--fit", default="contain", choices=["contain", "cover", "stretch"], help="Aspect-ratio fit for custom dimensions (default: contain with dark studio padding; cover crops; stretch fills).")
     p_vid.add_argument("--max-size-mb", type=float, default=None, help="Optional max MP4 size in MB (runs 2-pass libx264 compression if exceeded).")
     p_vid.add_argument("--icon", default=None, help="Optional PNG icon path for the DAW header.")
-    p_vid.add_argument("--preview-png", default=None, help="Optional path to save a midpoint verification PNG frame.")
+    p_vid.add_argument("--preview-png", default=None, help="Optional path to save a midpoint verification PNG frame at exact output dimensions.")
 
     p_run = sub.add_parser("run", help="Run the full autonomous end-to-end pipeline: compose -> render -> mix -> qc -> mp3.")
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
@@ -145,6 +150,9 @@ def main(argv=None):
             layout=args.layout,
             pdf_layout=args.pdf_layout,
             preview_png=args.preview_png,
+            page_size=args.page_size,
+            page_width=args.page_width,
+            page_height=args.page_height,
         )
     elif args.command == "video":
         export_score_video(
@@ -158,6 +166,8 @@ def main(argv=None):
             fps=args.fps,
             width=args.width,
             height=args.height,
+            dimensions=args.dimensions,
+            fit=args.fit,
             max_size_mb=args.max_size_mb,
             icon_path=args.icon,
             preview_png=args.preview_png,

@@ -20,7 +20,7 @@ Load and apply the bundled plugin skills as you progress through production:
 3. **`jrpg-symphonic-composer`** — Multi-tempo `ConductorMap` architecture, organic rubato, modal harmony (`i`, `IV_dor`, `bVI`, `bVII`, `bII`, `IMaj`), articulation stem separation, and thematic handoffs.
 4. **`acoustic-hall-engineer`** — Multi-desk divisi scaling (`desks=2..3`), SFZ `#define`/`#include` parsing safety, delayed organic vibrato, equal-power sustain looping, and 5-tier stage-depth hall convolution.
 5. **`symphonic-mastering-qc`** — ArtCraft SoundCraft headless JSON-RPC console routing (`--no-audio --control 0`), 5-stage cinema mastering chain (`<= -1.0 dBTP`), `session.audio_health`, and spectrogram verification.
-6. **`sheet-music-and-video-export`**: Orchestral sheet music engraving (`MusicXML 4.0`, `.mxl`, vector `.pdf`, `.mid`) and synchronized Live-Score + SoundCraft MP4 video export (`portrait` 1080x1920 Reels and `landscape` 2868x1320 full-song videos with `--max-size-mb` 2-pass compression).
+6. **`sheet-music-and-video-export`**: Orchestral sheet music engraving (`MusicXML 4.0`, `.mxl`, vector `.pdf` with custom print/tablet page sizes, `.mid`) and synchronized Live-Score + SoundCraft MP4 video export (`portrait`, `landscape`, or any custom `--dimensions WxH` / device presets with aspect-safe `--fit` and `--max-size-mb` 2-pass compression).
 
 ---
 
@@ -49,8 +49,8 @@ angelic-concerto agent "<user brief>" \
 ```
 - Supported `--provider` values: `gemini`, `openai`, `anthropic`, `lmstudio`, or offline zero-key `local`.
 - Add `--plan-only` to generate and validate `blueprint.json`, `score.json`, and `MAESTRO_NOTES.md` before rendering audio.
-- Add `--sheet-music` (or run `angelic-concerto sheet --score <score.json> --out-dir <dir>`) to export orchestral sheet music in MusicXML 4.0 (`.musicxml`), compressed `.mxl`, printable engraved `.pdf` (`full`, `condensed`, or `piano` layout), and multi-track `.mid`.
-- Run `angelic-concerto video --score <score.json> --stems <stems_dir> --wav <master.wav> --out <video.mp4> --mode portrait|landscape` (with optional `--start`, `--duration`, `--fps`, and `--max-size-mb`) to export synchronized Live-Score + ArtCraft SoundCraft videos for Instagram Reels, Facebook, or YouTube.
+- Add `--sheet-music` (or run `angelic-concerto sheet --score <score.json> --out-dir <dir> --page-size a4|11x17|210x297mm`) to export orchestral sheet music in MusicXML 4.0 (`.musicxml`), compressed `.mxl`, printable engraved `.pdf` (`full`, `condensed`, or `piano` layout at standard or custom page dimensions), and multi-track `.mid`.
+- Run `angelic-concerto video --score <score.json> --stems <stems_dir> --wav <master.wav> --out <video.mp4>` with `--dimensions WxH` (e.g. `1920x1080`, `1080x1350`, `1080x1080`, `3840x2160`, `iphone18-ultra`, `reel`, `4:5`, `4k`), optional `--width`/`--height`, `--fit contain|cover|stretch`, `--start`, `--duration`, `--fps`, and `--max-size-mb` to export synchronized Live-Score + ArtCraft SoundCraft videos for any screen or platform.
 
 ### Mode C — Bespoke Python Preset Authoring
 When the user requests deeply customized leitmotifs, bespoke instrumentation (e.g., extra soloists, custom percussion, or exact bar-by-bar counterpoint), author a new preset under `presets/<slug>.py` using `ConductorMap`, `OrchTrack`, `place_melody`, `add_harp_glissando`, and `write_score_project`, then execute `angelic-concerto run --preset presets/<slug>.py --out-dir output/<slug> --open`.

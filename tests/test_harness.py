@@ -33,9 +33,14 @@ from angelic_concerto.sheet_music import (
     export_musicxml,
     export_sheet_music,
     export_sheet_pdf,
+    parse_pdf_page_size,
 )
 from angelic_concerto.validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
-from angelic_concerto.video_export import compress_video_to_limit, export_score_video
+from angelic_concerto.video_export import (
+    compress_video_to_limit,
+    export_score_video,
+    parse_video_dimensions,
+)
 
 
 class TestAngelicConcertoHarness(unittest.TestCase):
@@ -791,6 +796,139 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             comp = compress_video_to_limit(land_mp4, comp_mp4, max_size_mb=5.0, preset="ultrafast")
             self.assertTrue(os.path.isfile(comp_mp4))
             self.assertLess(comp["size_mb"], 5.0)
+
+    def test_custom_dimensions_video_and_sheet_export(self):
+        """Verify custom video dimensions, presets, auto-orientation, aspect-safe fit, and custom PDF page sizes."""
+        import subprocess
+        from PIL import Image
+
+        # 1. Video dimension parsing & auto-layout resolution
+        self.assertEqual(parse_video_dimensions(dimensions="1080p"), ("landscape", 1920, 1080))
+        self.assertEqual(parse_video_dimensions(dimensions="4k"), ("landscape", 3840, 2160))
+        self.assertEqual(parse_video_dimensions(dimensions="iphone18-ultra"), ("landscape", 2868, 1320))
+        self.assertEqual(parse_video_dimensions(dimensions="4:5"), ("portrait", 1080, 1350))
+        self.assertEqual(parse_video_dimensions(dimensions="square"), ("portrait", 1080, 1080))
+        self.assertEqual(parse_video_dimensions(dimensions="1601x901"), ("landscape", 1600, 900))
+        self.assertEqual(parse_video_dimensions(width=1434, mode="landscape"), ("landscape", 1434, 660))
+        self.assertEqual(parse_video_dimensions(height=960, mode="portrait"), ("portrait", 540, 960))
+        with self.assertRaises(ValueError):
+            parse_video_dimensions(dimensions="not-a-size")
+        with self.assertRaises(ValueError):
+            parse_video_dimensions(width=64, height=64)
+
+        # 2. Sheet music PDF custom page dimension parsing
+        self.assertEqual(parse_pdf_page_size(page_size="a4"), (8.27, 11.69))
+        self.assertEqual(parse_pdf_page_size(page_size="a4-landscape"), (11.69, 8.27))
+        self.assertEqual(parse_pdf_page_size(page_size="11x17"), (11.0, 17.0))
+        w_mm, h_mm = parse_pdf_page_size(page_size="210x297mm")
+        self.assertAlmostEqual(w_mm, 8.268, places=2)
+        self.assertAlmostEqual(h_mm, 11.693, places=2)
+        w_cm, h_cm = parse_pdf_page_size(page_size="21x29.7cm")
+        self.assertAlmostEqual(w_cm, 8.268, places=2)
+        self.assertAlmostEqual(h_cm, 11.693, places=2)
+        self.assertEqual(parse_pdf_page_size(page_size="612x792pt"), (8.5, 11.0))
+        with self.assertRaises(ValueError):
+            parse_pdf_page_size(page_size="bad-paper")
+        with self.assertRaises(ValueError):
+            parse_pdf_page_size(page_width=1.0, page_height=1.0)
+
+        # 3. End-to-end CLI custom dimensions for both sheet PDF and video MP4 + preview PNG
+        sr = 48000
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            payload = self._make_sample_orchestral_score(score_p)
+
+            # Custom sheet PDF page size via CLI
+            sheet_dir = os.path.join(tmp, "sheet_custom")
+            cli_main([
+                "sheet",
+                "--score", score_p,
+                "--out-dir", sheet_dir,
+                "--prefix", "custom_paper",
+                "--formats", "pdf",
+                "--pdf-layout", "piano",
+                "--page-size", "210x297mm",
+            ])
+            pdf_p = os.path.join(sheet_dir, "custom_paper_piano.pdf")
+            self.assertTrue(os.path.isfile(pdf_p))
+            with open(pdf_p, "rb") as f:
+                pdf_raw = f.read()
+            self.assertTrue(pdf_raw.startswith(b"%PDF-"))
+            # 210mm = 595.28 pt, 297mm = 841.89 pt in PDF MediaBox
+            self.assertIn(b"595.", pdf_raw)
+            self.assertIn(b"841.", pdf_raw)
+
+            # Custom dimensions via direct PDF API
+            res_pdf = export_sheet_pdf(score_p, os.path.join(tmp, "concert.pdf"), layout="condensed", page_size="concert-landscape")
+            self.assertEqual(res_pdf["page_size_inches"], [12.0, 9.0])
+
+            # Build synthetic WAV stems + master
+            stems_dir = os.path.join(tmp, "stems")
+            os.makedirs(stems_dir, exist_ok=True)
+            n_samp = int(payload["total_samples"])
+            t = np.arange(n_samp, dtype=np.float32) / float(sr)
+            master = np.zeros((n_samp, 2), dtype=np.float32)
+            for idx, tr in enumerate(payload["tracks"]):
+                sig = (0.10 * np.sin(2.0 * math.pi * (220.0 + idx * 45.0) * t)).astype(np.float32)
+                st = np.stack([sig, sig * 0.92], axis=1)
+                sf.write(os.path.join(stems_dir, tr["filename"]), st, sr, subtype="PCM_16")
+                master += st * 0.25
+            master_wav = os.path.join(tmp, "master.wav")
+            sf.write(master_wav, np.clip(master, -0.8, 0.8), sr, subtype="PCM_24")
+
+            # CLI custom 16:9 (1280x720) with auto-mode + contain fit + preview PNG at exact custom size
+            custom_mp4 = os.path.join(tmp, "custom_720p.mp4")
+            custom_png = os.path.join(tmp, "custom_720p.png")
+            cli_main([
+                "video",
+                "--score", score_p,
+                "--stems", stems_dir,
+                "--wav", master_wav,
+                "--out", custom_mp4,
+                "--dimensions", "1280x720",
+                "--fit", "contain",
+                "--start", "0",
+                "--duration", "0.8",
+                "--fps", "10",
+                "--preview-png", custom_png,
+            ])
+            self.assertTrue(os.path.isfile(custom_mp4))
+            self.assertTrue(os.path.isfile(custom_png))
+            with Image.open(custom_png) as im:
+                self.assertEqual(im.size, (1280, 720))
+            probe = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_streams", custom_mp4],
+                text=True,
+            )
+            self.assertIn("width=1280", probe)
+            self.assertIn("height=720", probe)
+
+            # API square 640x640 with cover fit
+            sq_mp4 = os.path.join(tmp, "square_cover.mp4")
+            sq_png = os.path.join(tmp, "square_cover.png")
+            res_sq = export_score_video(
+                score_json_path=score_p,
+                stem_dir=stems_dir,
+                master_wav_path=master_wav,
+                out_mp4=sq_mp4,
+                dimensions="640x640",
+                fit="cover",
+                start_sec=0.0,
+                duration_sec=0.8,
+                fps=10,
+                preview_png=sq_png,
+            )
+            self.assertEqual(res_sq["mode"], "portrait")
+            self.assertEqual((res_sq["width"], res_sq["height"]), (640, 640))
+            self.assertEqual(res_sq["fit"], "cover")
+            with Image.open(sq_png) as im:
+                self.assertEqual(im.size, (640, 640))
+            probe_sq = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_streams", sq_mp4],
+                text=True,
+            )
+            self.assertIn("width=640", probe_sq)
+            self.assertIn("height=640", probe_sq)
 
 
 if __name__ == "__main__":

@@ -7,10 +7,16 @@ Renders synchronized MP4 videos combining:
   - Synchronized ArtCraft SoundCraft multitrack waveforms and stereo VU meters
   - A 48-band real-time master FFT spectrum analyzer and symphonic bus console
 
-Supported modes:
+Supported modes & custom dimensions:
+  - `auto` (default): automatically selects portrait or landscape layout to best match
+    any custom `--dimensions` / `width` x `height` (defaults to portrait `1080x1920`).
   - `portrait`:  1080 x 1920 (9:16) Instagram Reels / TikTok / Shorts (default 60 fps)
   - `landscape`: 2868 x 1320 (19.55:9 flagship iPhone ultrawide) or custom WxH for
                  Facebook / YouTube full-song concert videos (default 30 fps)
+  - Custom dimensions: pass `dimensions="1920x1080"`, `"1080x1350"`, `"1080x1080"`,
+    `"3840x2160"`, named presets (`reel`, `iphone18-ultra`, `1080p`, `1440p`, `4k`,
+    `square`, `4:5`, `cinema`), or explicit `width` / `height`, with aspect-safe
+    `fit="contain"` (default studio-matched padding), `"cover"`, or `"stretch"`.
 
 Includes built-in 2-pass `libx264` compression (`max_size_mb`) to fit platform upload limits.
 """
@@ -19,11 +25,12 @@ import bisect
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import soundfile as sf
@@ -38,6 +45,165 @@ from .sheet_music import (
 )
 
 DEFAULT_SOUNDCRAFT_ICNS = "/Applications/Artcraft/SoundCraft.app/Contents/Resources/SoundCraft.icns"
+
+STUDIO_BG_RGB = (10, 13, 20)
+STUDIO_BG_HEX = "#0A0D14"
+
+VIDEO_DIMENSION_PRESETS: Dict[str, Tuple[int, int]] = {
+    "reel": (1080, 1920),
+    "shorts": (1080, 1920),
+    "tiktok": (1080, 1920),
+    "9:16": (1080, 1920),
+    "portrait": (1080, 1920),
+    "iphone18-ultra": (2868, 1320),
+    "iphone-pro-max": (2868, 1320),
+    "ultrawide": (2868, 1320),
+    "landscape": (2868, 1320),
+    "1080p": (1920, 1080),
+    "fhd": (1920, 1080),
+    "youtube": (1920, 1080),
+    "facebook": (1920, 1080),
+    "16:9": (1920, 1080),
+    "720p": (1280, 720),
+    "hd": (1280, 720),
+    "1440p": (2560, 1440),
+    "2k": (2560, 1440),
+    "qhd": (2560, 1440),
+    "4k": (3840, 2160),
+    "uhd": (3840, 2160),
+    "cinema": (2560, 1080),
+    "21:9": (2560, 1080),
+    "square": (1080, 1080),
+    "1:1": (1080, 1080),
+    "instagram-feed": (1080, 1350),
+    "4:5": (1080, 1350),
+}
+
+
+def _to_even_px(val: float) -> int:
+    iv = int(round(val))
+    iv -= iv % 2
+    if iv < 160:
+        raise ValueError(f"Video dimension must be at least 160 pixels (got {val}).")
+    return iv
+
+
+def parse_video_dimensions(
+    dimensions: Optional[Union[str, Sequence[int]]] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    mode: str = "auto",
+) -> Tuple[str, int, int]:
+    """
+    Resolve `(layout_mode, out_w, out_h)` from optional `dimensions` (preset name,
+    `'WxH'` string, or `(w, h)` tuple), explicit `width` / `height`, and `mode`
+    (`'auto'`, `'portrait'`, or `'landscape'`).
+
+    Always returns even pixel dimensions suitable for H.264 `yuv420p`.
+    """
+    mode_norm = (mode or "auto").strip().lower()
+    if mode_norm not in ("auto", "portrait", "landscape"):
+        raise ValueError("mode must be 'auto', 'portrait', or 'landscape'")
+
+    dim_w: Optional[int] = None
+    dim_h: Optional[int] = None
+    if dimensions is not None:
+        if isinstance(dimensions, (tuple, list)) and len(dimensions) == 2:
+            dim_w, dim_h = int(dimensions[0]), int(dimensions[1])
+        elif isinstance(dimensions, str):
+            raw = dimensions.strip().lower()
+            preset_key = raw.replace("_", "-").replace(" ", "-")
+            if raw in VIDEO_DIMENSION_PRESETS:
+                dim_w, dim_h = VIDEO_DIMENSION_PRESETS[raw]
+            elif preset_key in VIDEO_DIMENSION_PRESETS:
+                dim_w, dim_h = VIDEO_DIMENSION_PRESETS[preset_key]
+            else:
+                m = re.match(r"^\s*(\d+)\s*[x\u00d7,:\s]\s*(\d+)\s*(?:px)?\s*$", raw)
+                if not m:
+                    known = ", ".join(sorted({"reel", "iphone18-ultra", "1080p", "720p", "1440p", "4k", "cinema", "square", "4:5"}))
+                    raise ValueError(
+                        f"Invalid video dimensions '{dimensions}'. Use 'WIDTHxHEIGHT' (e.g. '1920x1080') or a preset ({known})."
+                    )
+                dim_w, dim_h = int(m.group(1)), int(m.group(2))
+        else:
+            raise ValueError(f"Unsupported dimensions value: {dimensions!r}")
+
+    req_w = int(width) if width is not None else dim_w
+    req_h = int(height) if height is not None else dim_h
+
+    if req_w is not None and req_w < 160:
+        raise ValueError(f"Video width must be at least 160 pixels (got {req_w}).")
+    if req_h is not None and req_h < 160:
+        raise ValueError(f"Video height must be at least 160 pixels (got {req_h}).")
+
+    # Select internal design canvas layout (`portrait` 1080x1920 vs `landscape` 2868x1320)
+    if mode_norm == "auto":
+        if req_w is not None and req_h is not None:
+            target_ar = float(req_w) / float(req_h)
+            err_port = abs(math.log(target_ar / (1080.0 / 1920.0)))
+            err_land = abs(math.log(target_ar / (2868.0 / 1320.0)))
+            resolved_mode = "portrait" if err_port <= err_land else "landscape"
+        else:
+            resolved_mode = "portrait"
+    else:
+        resolved_mode = mode_norm
+
+    base_w, base_h = (1080, 1920) if resolved_mode == "portrait" else (2868, 1320)
+    if req_w is not None and req_h is not None:
+        out_w, out_h = _to_even_px(req_w), _to_even_px(req_h)
+    elif req_w is not None:
+        out_w = _to_even_px(req_w)
+        out_h = _to_even_px(out_w * (float(base_h) / float(base_w)))
+    elif req_h is not None:
+        out_h = _to_even_px(req_h)
+        out_w = _to_even_px(out_h * (float(base_w) / float(base_h)))
+    else:
+        out_w, out_h = base_w, base_h
+
+    return resolved_mode, out_w, out_h
+
+
+def _build_scale_filter(src_w: int, src_h: int, dst_w: int, dst_h: int, fit: str) -> Optional[str]:
+    if src_w == dst_w and src_h == dst_h:
+        return None
+    if fit == "contain":
+        return (
+            f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={dst_w}:{dst_h}:(ow-iw)/2:(oh-ih)/2:color={STUDIO_BG_HEX}"
+        )
+    if fit == "cover":
+        return (
+            f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={dst_w}:{dst_h}"
+        )
+    if fit == "stretch":
+        return f"scale={dst_w}:{dst_h}:flags=lanczos"
+    raise ValueError("fit must be 'contain', 'cover', or 'stretch'")
+
+
+def _resize_preview_image(img: Image.Image, dst_w: int, dst_h: int, fit: str) -> Image.Image:
+    src_w, src_h = img.size
+    if src_w == dst_w and src_h == dst_h:
+        return img
+    if fit == "stretch":
+        return img.resize((dst_w, dst_h), Image.LANCZOS)
+    if fit == "contain":
+        scale = min(float(dst_w) / float(src_w), float(dst_h) / float(src_h))
+        nw = max(1, int(round(src_w * scale)))
+        nh = max(1, int(round(src_h * scale)))
+        resized = img.resize((nw, nh), Image.LANCZOS)
+        canvas = Image.new("RGB", (dst_w, dst_h), STUDIO_BG_RGB)
+        canvas.paste(resized, ((dst_w - nw) // 2, (dst_h - nh) // 2))
+        return canvas
+    if fit == "cover":
+        scale = max(float(dst_w) / float(src_w), float(dst_h) / float(src_h))
+        nw = max(dst_w, int(round(src_w * scale)))
+        nh = max(dst_h, int(round(src_h * scale)))
+        resized = img.resize((nw, nh), Image.LANCZOS)
+        x0 = (nw - dst_w) // 2
+        y0 = (nh - dst_h) // 2
+        return resized.crop((x0, y0, x0 + dst_w, y0 + dst_h))
+    raise ValueError("fit must be 'contain', 'cover', or 'stretch'")
 
 MOVEMENT_THEMES = [
     {"accent": (94, 204, 244), "staff_c": [(14, 152, 204), (96, 86, 212), (24, 154, 118)]},
@@ -435,12 +601,14 @@ def export_score_video(
     stem_dir: str,
     master_wav_path: str,
     out_mp4: str,
-    mode: str = "portrait",
+    mode: str = "auto",
     start_sec: float = 0.0,
     duration_sec: Optional[float] = None,
     fps: Optional[int] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
+    dimensions: Optional[Union[str, Sequence[int]]] = None,
+    fit: str = "contain",
     max_size_mb: Optional[float] = None,
     icon_path: Optional[str] = None,
     preview_png: Optional[str] = None,
@@ -453,19 +621,29 @@ def export_score_video(
         stem_dir: Directory containing rendered WAV stems.
         master_wav_path: Master stereo 48 kHz WAV file.
         out_mp4: Destination `.mp4` path.
-        mode: `"portrait"` (1080x1920 9:16 Reels) or `"landscape"` (2868x1320 flagship ultrawide).
+        mode: `"auto"` (picks portrait/landscape to match custom dimensions, or portrait by default),
+              `"portrait"` (1080x1920 9:16 Reels), or `"landscape"` (2868x1320 flagship ultrawide).
         start_sec: Clip start offset in seconds (default 0.0).
         duration_sec: Clip length in seconds (default: full remaining song duration).
         fps: Video frame rate (default: 60 for portrait, 30 for landscape).
-        width / height: Optional custom pixel dimensions (even integers).
+        width / height: Optional custom pixel dimensions (even integers; providing only one scales proportionally).
+        dimensions: Optional custom dimensions string (`"1920x1080"`, `"1080x1350"`), `(w, h)` tuple,
+                    or preset name (`"reel"`, `"iphone18-ultra"`, `"1080p"`, `"4k"`, `"square"`, `"4:5"`, `"cinema"`).
+        fit: Scaling behavior when target aspect ratio differs from the base studio canvas:
+             `"contain"` (default, zero distortion with seamless dark studio padding),
+             `"cover"` (fill frame via center crop), or `"stretch"`.
         max_size_mb: Optional target maximum MP4 size in MB (triggers 2-pass libx264 compression).
         icon_path: Optional PNG icon path for the SoundCraft header.
-        preview_png: Optional path to also save a preview frame from the midpoint of the clip.
+        preview_png: Optional path to also save a midpoint verification frame at the exact output dimensions.
     """
     t0_wall = time.time()
-    mode = mode.lower()
-    if mode not in ("portrait", "landscape"):
-        raise ValueError("mode must be 'portrait' or 'landscape'")
+    fit_norm = (fit or "contain").strip().lower()
+    if fit_norm not in ("contain", "cover", "stretch"):
+        raise ValueError("fit must be 'contain', 'cover', or 'stretch'")
+
+    resolved_mode, out_w, out_h = parse_video_dimensions(
+        dimensions=dimensions, width=width, height=height, mode=mode,
+    )
 
     with open(score_json_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
@@ -476,17 +654,13 @@ def export_score_video(
     dur_s = min(song_total_sec - start_s, float(duration_sec)) if duration_sec else (song_total_sec - start_s)
     dur_s = max(0.5, dur_s)
 
-    fps_i = int(fps or (60 if mode == "portrait" else 30))
+    fps_i = int(fps or (60 if resolved_mode == "portrait" else 30))
     total_frames = max(1, int(round(dur_s * fps_i)))
 
-    is_port = (mode == "portrait")
+    is_port = (resolved_mode == "portrait")
     base_w, base_h = (1080, 1920) if is_port else (2868, 1320)
-    out_w = int(width or base_w)
-    out_h = int(height or base_h)
-    out_w -= out_w % 2
-    out_h -= out_h % 2
 
-    # Build clean internal coordinate space at native design resolution (then scale cleanly if custom WxH)
+    # Build clean internal coordinate space at native design resolution, then scale with `fit` if custom WxH
     W, H = base_w, base_h
     fonts = _get_fonts(1.0)
 
@@ -1110,13 +1284,15 @@ def export_score_video(
         tmp_dir_obj = tempfile.TemporaryDirectory()
         raw_target = os.path.join(tmp_dir_obj.name, "stage1.mp4")
 
-    use_vt = (not is_port) and _supports_videotoolbox(ff)
+    use_vt = (not is_port) and (out_w <= 4096 and out_h <= 4096) and _supports_videotoolbox(ff)
+    h264_level = "5.2" if (out_w * out_h * fps_i > 250_000_000 or out_w > 3840 or out_h > 2160) else "5.1"
     v_enc = (
-        ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level", "5.1", "-b:v", "7500k", "-maxrate", "12000k", "-bufsize", "16000k"]
+        ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level", h264_level, "-b:v", "7500k", "-maxrate", "12000k", "-bufsize", "16000k"]
         if use_vt
-        else ["-c:v", "libx264", "-profile:v", "high", "-level", "5.1", "-crf", "18", "-preset", "fast"]
+        else ["-c:v", "libx264", "-profile:v", "high", "-level", h264_level, "-crf", "18", "-preset", "fast"]
     )
-    vf_args = ["-vf", f"scale={out_w}:{out_h}:flags=lanczos"] if (out_w != W or out_h != H) else []
+    scale_expr = _build_scale_filter(W, H, out_w, out_h, fit_norm)
+    vf_args = ["-vf", scale_expr] if scale_expr else []
     af_args = []
     if start_s > 0.01 or (start_s + dur_s) < (song_total_sec - 0.05):
         fade_out = min(0.85, dur_s * 0.25)
@@ -1139,7 +1315,7 @@ def export_score_video(
             fr = render_frame(fi)
             if preview_png and fi == mid_fi:
                 os.makedirs(os.path.dirname(os.path.abspath(preview_png)), exist_ok=True)
-                Image.fromarray(fr).save(preview_png)
+                _resize_preview_image(Image.fromarray(fr), out_w, out_h, fit_norm).save(preview_png)
             proc.stdin.write(fr.tobytes())
     finally:
         if proc.stdin:
@@ -1161,12 +1337,13 @@ def export_score_video(
             tmp_dir_obj.cleanup()
 
     size_bytes = os.path.getsize(out_mp4)
-    print(f"Exported {mode} live-score video ({out_w}x{out_h} @ {fps_i}fps, {dur_s:.1f}s, {size_bytes / 1_000_000.0:.2f} MB) -> {out_mp4}")
+    print(f"Exported {resolved_mode} live-score video ({out_w}x{out_h}, fit={fit_norm} @ {fps_i}fps, {dur_s:.1f}s, {size_bytes / 1_000_000.0:.2f} MB) -> {out_mp4}")
     return {
         "path": os.path.abspath(out_mp4),
-        "mode": mode,
+        "mode": resolved_mode,
         "width": out_w,
         "height": out_h,
+        "fit": fit_norm,
         "fps": fps_i,
         "start_sec": start_s,
         "duration_sec": dur_s,

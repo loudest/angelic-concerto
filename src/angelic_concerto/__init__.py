@@ -5,21 +5,37 @@ and compositional skill suite for generating realistic concert grand masterpiece
 
 from .agent import AngelicMaestroAgent, LLMClient, load_skill_context
 from .blueprint_compiler import compile_blueprint_to_score
-from .sheet_music import export_midi, export_musicxml, export_sheet_music, export_sheet_pdf
+from .sheet_music import (
+    PDF_PAGE_PRESETS,
+    export_midi,
+    export_musicxml,
+    export_sheet_music,
+    export_sheet_pdf,
+    parse_pdf_page_size,
+)
 from .validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
-from .video_export import compress_video_to_limit, export_score_video
+from .video_export import (
+    VIDEO_DIMENSION_PRESETS,
+    compress_video_to_limit,
+    export_score_video,
+    parse_video_dimensions,
+)
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = [
     "__version__",
     "AngelicMaestroAgent",
     "LLMClient",
     "load_skill_context",
     "compile_blueprint_to_score",
+    "PDF_PAGE_PRESETS",
+    "parse_pdf_page_size",
     "export_sheet_music",
     "export_musicxml",
     "export_sheet_pdf",
     "export_midi",
+    "VIDEO_DIMENSION_PRESETS",
+    "parse_video_dimensions",
     "export_score_video",
     "compress_video_to_limit",
     "validate_blueprint",

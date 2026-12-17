@@ -17,10 +17,96 @@ Supports three score layouts:
 import json
 import math
 import os
+import re
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+# Standard print/tablet PDF page presets (width_inches, height_inches)
+PDF_PAGE_PRESETS: Dict[str, Tuple[float, float]] = {
+    "letter": (8.5, 11.0),
+    "letter-landscape": (11.0, 8.5),
+    "a4": (8.27, 11.69),
+    "a4-landscape": (11.69, 8.27),
+    "a3": (11.69, 16.54),
+    "a3-landscape": (16.54, 11.69),
+    "tabloid": (11.0, 17.0),
+    "tabloid-landscape": (17.0, 11.0),
+    "ledger": (17.0, 11.0),
+    "concert": (9.0, 12.0),
+    "concert-landscape": (12.0, 9.0),
+    "conductor": (11.0, 14.0),
+    "conductor-landscape": (14.0, 11.0),
+    "ipad": (8.5, 11.3),
+    "ipad-landscape": (11.3, 8.5),
+}
+
+
+def parse_pdf_page_size(
+    page_size: Optional[Union[str, Sequence[float]]] = None,
+    page_width: Optional[float] = None,
+    page_height: Optional[float] = None,
+    layout: str = "condensed",
+) -> Tuple[float, float]:
+    """
+    Resolve `(width_inches, height_inches)` for engraved sheet music PDFs from a preset
+    name (`letter`, `a4`, `a4-landscape`, `a3`, `tabloid`, `concert`, `conductor`, `ipad`),
+    a custom dimension string (`11x17`, `9x12in`, `210x297mm`, `21x29.7cm`, `612x792pt`),
+    a `(w, h)` tuple in inches, or explicit `page_width` / `page_height` overrides in inches.
+    """
+    default_sizes = {
+        "piano": (8.5, 11.0),
+        "condensed": (11.0, 8.5),
+        "full": (11.0, 14.0),
+    }
+    base_w, base_h = default_sizes.get((layout or "condensed").lower(), (11.0, 8.5))
+
+    ps_w: Optional[float] = None
+    ps_h: Optional[float] = None
+    if page_size is not None:
+        if isinstance(page_size, (tuple, list)) and len(page_size) == 2:
+            ps_w, ps_h = float(page_size[0]), float(page_size[1])
+        elif isinstance(page_size, str):
+            raw = page_size.strip().lower()
+            key = raw.replace("_", "-").replace(" ", "-")
+            if raw in PDF_PAGE_PRESETS:
+                ps_w, ps_h = PDF_PAGE_PRESETS[raw]
+            elif key in PDF_PAGE_PRESETS:
+                ps_w, ps_h = PDF_PAGE_PRESETS[key]
+            else:
+                m = re.match(
+                    r"^\s*(\d+(?:\.\d+)?)\s*[x\u00d7,\s]\s*(\d+(?:\.\d+)?)\s*(in|mm|cm|pt)?\s*$",
+                    raw,
+                )
+                if not m:
+                    known = ", ".join(sorted({"letter", "letter-landscape", "a4", "a4-landscape", "a3", "tabloid", "concert", "conductor", "ipad"}))
+                    raise ValueError(
+                        f"Invalid PDF page_size '{page_size}'. Use 'WxH' (e.g. '11x17', '210x297mm') or a preset ({known})."
+                    )
+                val_w, val_h, unit = float(m.group(1)), float(m.group(2)), (m.group(3) or "in")
+                scale_to_in = {"in": 1.0, "mm": 1.0 / 25.4, "cm": 1.0 / 2.54, "pt": 1.0 / 72.0}[unit]
+                ps_w, ps_h = val_w * scale_to_in, val_h * scale_to_in
+        else:
+            raise ValueError(f"Unsupported page_size value: {page_size!r}")
+
+    req_w = float(page_width) if page_width is not None else ps_w
+    req_h = float(page_height) if page_height is not None else ps_h
+
+    if req_w is not None and req_h is not None:
+        out_w, out_h = req_w, req_h
+    elif req_w is not None:
+        out_w = req_w
+        out_h = req_w * (base_h / base_w)
+    elif req_h is not None:
+        out_h = req_h
+        out_w = req_h * (base_w / base_h)
+    else:
+        out_w, out_h = base_w, base_h
+
+    if not (3.0 <= out_w <= 60.0 and 3.0 <= out_h <= 60.0):
+        raise ValueError(f"PDF page dimensions must be between 3 and 60 inches (got {out_w:.2f}x{out_h:.2f} in).")
+    return round(out_w, 3), round(out_h, 3)
 
 # Divisions per quarter note: 12 supports quarters (12), eighths (6), sixteenths (3),
 # dotted values (9, 18, 36), and eighth/quarter triplets (4, 8) cleanly.
@@ -1151,10 +1237,17 @@ def export_sheet_pdf(
     layout: str = "condensed",
     max_measures: Optional[int] = None,
     preview_png: Optional[str] = None,
+    page_size: Optional[Union[str, Sequence[float]]] = None,
+    page_width: Optional[float] = None,
+    page_height: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Engrave a multi-page printable vector PDF sheet music score directly from `score.json`
     using Matplotlib's vector PDF backend (zero external engraving dependencies).
+
+    Supports custom page sizes via `page_size` (preset name like `'a4'`, `'a4-landscape'`,
+    `'tabloid'`, `'concert'`, `'conductor'`, `'ipad'`, or custom string like `'11x17'`,
+    `'210x297mm'`) or explicit `page_width` / `page_height` in inches.
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -1182,18 +1275,21 @@ def export_sheet_pdf(
             staves_spec.append({"name": p["name"], "abbr": p["abbr"], "clef": p["clef"], "bars": sb, "grand_top": False, "grand_bot": False})
 
     n_staves = len(staves_spec)
+    figsize = parse_pdf_page_size(
+        page_size=page_size,
+        page_width=page_width,
+        page_height=page_height,
+        layout=layout,
+    )
     if layout == "piano":
-        bars_per_sys = 4
-        sys_per_page = 4
-        figsize = (8.5, 11.0)
+        bars_per_sys = 4 if figsize[0] < 13.0 else 6
+        sys_per_page = 4 if figsize[1] >= 10.0 else 3
     elif layout == "condensed":
-        bars_per_sys = 4
-        sys_per_page = 1 if n_staves > 7 else 2
-        figsize = (11.0, 8.5)  # Landscape concert score!
+        bars_per_sys = 4 if figsize[0] < 14.0 else 6
+        sys_per_page = 1 if (n_staves > 7 and figsize[1] < 13.0) else 2
     else:
-        bars_per_sys = 4
+        bars_per_sys = 4 if figsize[0] < 14.0 else 6
         sys_per_page = 1
-        figsize = (11.0, 14.0)  # Large conductor's ledger page
 
     # Chunk measures into systems (cleanly breaking at movement boundaries when reasonable)
     systems: List[Tuple[int, int]] = []
@@ -1356,6 +1452,7 @@ def export_sheet_pdf(
     return {
         "path": os.path.abspath(out_path),
         "layout": layout,
+        "page_size_inches": [round(figsize[0], 2), round(figsize[1], 2)],
         "staves": n_staves,
         "measures": num_bars,
         "pages": page_count,
@@ -1371,10 +1468,13 @@ def export_sheet_music(
     layout: str = "full",
     pdf_layout: str = "condensed",
     preview_png: bool = False,
+    page_size: Optional[Union[str, Sequence[float]]] = None,
+    page_width: Optional[float] = None,
+    page_height: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Unified high-level sheet music exporter producing MusicXML, compressed `.mxl`,
-    printable engraved `.pdf`, and multi-track `.mid` from a compiled `score.json`.
+    printable engraved `.pdf` (with optional custom page dimensions), and multi-track `.mid`.
     """
     with open(score_json_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
@@ -1399,7 +1499,15 @@ def export_sheet_music(
     if "pdf" in fmt_set:
         p = os.path.join(out_dir, f"{prefix}_{pdf_layout}.pdf")
         png = os.path.join(out_dir, f"{prefix}_{pdf_layout}_page1.png") if preview_png else None
-        outputs["pdf"] = export_sheet_pdf(score_json_path, p, layout=pdf_layout, preview_png=png)
+        outputs["pdf"] = export_sheet_pdf(
+            score_json_path,
+            p,
+            layout=pdf_layout,
+            preview_png=png,
+            page_size=page_size,
+            page_width=page_width,
+            page_height=page_height,
+        )
     if "mid" in fmt_set or "midi" in fmt_set:
         p = os.path.join(out_dir, f"{prefix}.mid")
         outputs["mid"] = export_midi(score_json_path, p)
