@@ -9,6 +9,7 @@ import sys
 from .agent import AngelicMaestroAgent
 from .qc import analyze_master
 from .renderer import render_score
+from .sheet_music import export_sheet_music
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
 
 
@@ -67,10 +68,20 @@ def main(argv=None):
     p_qc.add_argument("--score", default=None, help="Optional score JSON for movement boundaries.")
     p_qc.add_argument("--png", default=None, help="Optional PNG output path.")
 
+    p_sh = sub.add_parser("sheet", help="Export a score JSON as orchestral sheet music (MusicXML, MXL, PDF, MIDI).")
+    p_sh.add_argument("--score", required=True, help="Input score JSON path.")
+    p_sh.add_argument("--out-dir", required=True, help="Output directory for exported sheet music files.")
+    p_sh.add_argument("--prefix", default=None, help="Optional output filename prefix.")
+    p_sh.add_argument("--formats", nargs="+", default=["musicxml", "mxl", "pdf", "mid"], choices=["musicxml", "mxl", "pdf", "mid"], help="Output sheet music formats.")
+    p_sh.add_argument("--layout", default="full", choices=["full", "condensed", "piano"], help="MusicXML/MXL score layout (default: full orchestral score).")
+    p_sh.add_argument("--pdf-layout", default="condensed", choices=["full", "condensed", "piano"], help="Engraved PDF score layout (default: condensed concert score).")
+    p_sh.add_argument("--preview-png", action="store_true", help="Also save page 1 of the engraved PDF as a PNG preview.")
+
     p_run = sub.add_parser("run", help="Run the full autonomous end-to-end pipeline: compose -> render -> mix -> qc -> mp3.")
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
+    p_run.add_argument("--sheet-music", action="store_true", help="Also export MusicXML, MXL, PDF, and MIDI sheet music.")
     p_run.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
     p_ag = sub.add_parser("agent", help="Run the Autonomous AI Maestro Agent from a natural-language brief.")
@@ -83,6 +94,7 @@ def main(argv=None):
     p_ag.add_argument("--soundcraft-bin", default=None, help="Override ArtCraft SoundCraft binary path.")
     p_ag.add_argument("--plan-only", action="store_true", help="Stop after planning, validating, and compiling score.json.")
     p_ag.add_argument("--skip-mix", action="store_true", help="Render stems but skip ArtCraft SoundCraft mixing.")
+    p_ag.add_argument("--sheet-music", action="store_true", help="Export MusicXML, MXL, PDF, and MIDI sheet music alongside the score.")
     p_ag.add_argument("--max-qc-passes", type=int, default=2, help="Maximum closed-loop QC auto-polish iterations.")
     p_ag.add_argument("--open", action="store_true", help="Open finished .scraft in ArtCraft SoundCraft.")
 
@@ -108,6 +120,16 @@ def main(argv=None):
             open_session_in_soundcraft(args.session)
     elif args.command == "qc":
         analyze_master(args.wav, score_json_path=args.score, out_png=args.png)
+    elif args.command == "sheet":
+        export_sheet_music(
+            args.score,
+            out_dir=args.out_dir,
+            prefix=args.prefix,
+            formats=args.formats,
+            layout=args.layout,
+            pdf_layout=args.pdf_layout,
+            preview_png=args.preview_png,
+        )
     elif args.command == "run":
         out = os.path.abspath(args.out_dir)
         os.makedirs(out, exist_ok=True)
@@ -119,6 +141,8 @@ def main(argv=None):
         png_p = os.path.join(out, "master_qc.png")
         mod = _load_preset_module(args.preset)
         spec = mod.compose(score_p)
+        if args.sheet_music:
+            export_sheet_music(score_p, out_dir=os.path.join(out, "sheet_music"))
         render_score(score_p, out_dir=stems_p, sso_dir=args.sso_dir)
         build_and_bounce_session(score_p, stems_p, scraft_p, wav_p, clear_cached_audio_files=True)
         analyze_master(wav_p, score_json_path=score_p, out_png=png_p)
@@ -140,6 +164,7 @@ def main(argv=None):
             mix_soundcraft=not (args.plan_only or args.skip_mix),
             open_gui=args.open,
             max_qc_passes=args.max_qc_passes,
+            export_sheet=args.sheet_music,
         )
         print(f"Maestro completed '{report['title']}' ({report['duration_sec']:.1f}s, {report['track_count']} stems) -> {args.out_dir}")
 

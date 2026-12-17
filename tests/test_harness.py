@@ -5,6 +5,8 @@ import math
 import os
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 from unittest import mock
 import numpy as np
 import soundfile as sf
@@ -20,10 +22,18 @@ from angelic_concerto.composer import (
     audit_score_collisions,
     place_expressive_melody,
     voice_lead_chord,
+    write_score_project,
 )
 from angelic_concerto.qc import analyze_master, analyze_stem_separation
 from angelic_concerto.renderer import render_one_track
 from angelic_concerto.sfz_parser import parse_note, parse_sfz
+from angelic_concerto.sheet_music import (
+    MEASURE_DIVS,
+    export_midi,
+    export_musicxml,
+    export_sheet_music,
+    export_sheet_pdf,
+)
 from angelic_concerto.validator import evaluate_qc_gates, validate_blueprint, validate_score_payload
 
 
@@ -560,6 +570,153 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             self.assertEqual({flagged["stem_a"], flagged["stem_b"]}, {"01_clash_a.wav", "02_clash_b.wav"})
             self.assertEqual(flagged["dominant_band"], "low_mid")
             self.assertGreaterEqual(clash_rep["band_crowding"]["low_mid"]["max_active"], 2)
+
+    def _make_sample_orchestral_score(self, out_json: str) -> dict:
+        cm = ConductorMap([
+            ("I. Pastoral Dawn", 0, 2, 80.0, 10.0, "D minor"),
+            ("II. Bright March", 2, 2, 120.0, 4.0, "D major"),
+        ], sample_rate=48000)
+        pno = OrchTrack(cm, "01_concert_grand_piano.wav", ["p.sfz"], (21, 108), role="solo")
+        vln_leg = OrchTrack(cm, "09_violins1_legato_32p.wav", ["vl.sfz"], (55, 96), role="lead")
+        vln_stac = OrchTrack(cm, "10_violins1_staccato_32p.wav", ["vs.sfz"], (55, 96), role="rhythm")
+        vln_trem = OrchTrack(cm, "20_strings_tremolo.wav", ["vt.sfz"], (55, 96), role="pad")
+        vla = OrchTrack(cm, "13_violas_legato_24p.wav", ["va.sfz"], (48, 84), role="pad")
+        cel = OrchTrack(cm, "22_principal_solo_cello.wav", ["vc.sfz"], (36, 84), role="solo")
+        fl = OrchTrack(cm, "23_solo_flute.wav", ["fl.sfz"], (60, 96), role="solo")
+        dr = OrchTrack(cm, "39_gran_cassa_military_snare.wav", ["dr.sfz"], (48, 50), role="percussion")
+
+        for b in range(2):
+            b0 = b * 4.0
+            pno.note(38, b0, 4.0, 74, jitter_ms=0.0)
+            pno.note(62, b0, 2.0, 82, jitter_ms=0.0)
+            pno.note(65, b0 + 2.0, 2.0, 86, jitter_ms=0.0)
+            fl.note(74 + b * 2, b0 + 0.5, 1.5, 90, jitter_ms=0.0)
+            vla.note(57, b0, 4.0, 66, jitter_ms=0.0)
+            cel.note(50, b0, 4.0, 78, jitter_ms=0.0)
+            vln_leg.note(70, b0, 3.0, 88, jitter_ms=0.0)
+        for b in range(2, 4):
+            b0 = b * 4.0
+            pno.note(38, b0, 2.0, 98, jitter_ms=0.0)
+            pno.note(66, b0, 2.0, 102, jitter_ms=0.0)
+            vln_stac.note(74, b0, 0.5, 108, jitter_ms=0.0)
+            vln_stac.note(78, b0 + 1.0, 0.5, 110, jitter_ms=0.0)
+            vln_trem.note(81, b0 + 2.0, 2.0, 104, jitter_ms=0.0)
+            dr.note(48, b0, 1.0, 114, jitter_ms=0.0)
+
+        return write_score_project(
+            out_json,
+            title="Test Symphonic Score",
+            conductor=cm,
+            tracks=[pno, vln_leg, vln_stac, vln_trem, vla, cel, fl, dr],
+            key_changes=[{"sec": 0.0, "key": "D minor"}, {"sec": 6.0, "key": "D major"}],
+            metadata={"artist": "Angelic Concerto Tests"},
+        )
+
+    def test_sheet_music_musicxml_and_mxl_measure_integrity(self):
+        """Verify MusicXML 4.0 and compressed .mxl measure durations, clefs, keys, grand staff, and articulations."""
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            self._make_sample_orchestral_score(score_p)
+
+            xml_p = os.path.join(tmp, "full.musicxml")
+            mxl_p = os.path.join(tmp, "full.mxl")
+            res_xml = export_musicxml(score_p, xml_p, layout="full", consolidate_articulations=True)
+            res_mxl = export_musicxml(score_p, mxl_p, layout="full", consolidate_articulations=True)
+
+            self.assertEqual(res_xml["measures"], 4)
+            self.assertEqual(res_mxl["measures"], 4)
+            self.assertEqual(res_xml["parts"], 6)
+
+            tree = ET.parse(xml_p)
+            root = tree.getroot()
+            self.assertEqual(root.tag, "score-partwise")
+            self.assertEqual(root.attrib.get("version"), "4.0")
+
+            for part_el in root.findall("part"):
+                for m_el in part_el.findall("measure"):
+                    voice_totals = {}
+                    for n_el in m_el.findall("note"):
+                        if n_el.find("chord") is not None:
+                            continue
+                        v = n_el.findtext("voice", "1")
+                        d = int(n_el.findtext("duration", "0"))
+                        voice_totals[v] = voice_totals.get(v, 0) + d
+                    self.assertTrue(len(voice_totals) >= 1)
+                    for v, tot in voice_totals.items():
+                        self.assertEqual(tot, MEASURE_DIVS, f"Part {part_el.attrib['id']} M{m_el.attrib['number']} V{v}: {tot} != {MEASURE_DIVS}")
+
+            fifths_vals = [int(el.text) for el in root.findall(".//key/fifths")]
+            self.assertIn(-1, fifths_vals)
+            self.assertIn(2, fifths_vals)
+            self.assertTrue(any(el.text == "2" for el in root.findall(".//attributes/staves")))
+            self.assertTrue(any(c.findtext("sign") == "C" and c.findtext("line") == "3" for c in root.findall(".//clef")))
+            self.assertTrue(any(c.findtext("sign") == "F" and c.findtext("line") == "4" for c in root.findall(".//clef")))
+            self.assertIsNotNone(root.find(".//articulations/staccato"))
+            self.assertIsNotNone(root.find(".//ornaments/tremolo"))
+
+            with zipfile.ZipFile(mxl_p, "r") as zf:
+                names = zf.namelist()
+                self.assertIn("META-INF/container.xml", names)
+                self.assertTrue(any(n.endswith(".musicxml") for n in names))
+
+    def test_sheet_music_pdf_and_midi_layouts(self):
+        """Verify engraved PDF (condensed + piano) and Standard MIDI Format 1 generation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            self._make_sample_orchestral_score(score_p)
+
+            cond_pdf = os.path.join(tmp, "condensed.pdf")
+            cond_png = os.path.join(tmp, "condensed_p1.png")
+            piano_pdf = os.path.join(tmp, "piano.pdf")
+            mid_p = os.path.join(tmp, "score.mid")
+
+            r_cond = export_sheet_pdf(score_p, cond_pdf, layout="condensed", preview_png=cond_png)
+            r_piano = export_sheet_pdf(score_p, piano_pdf, layout="piano")
+            r_mid = export_midi(score_p, mid_p)
+
+            self.assertGreaterEqual(r_cond["pages"], 1)
+            self.assertGreaterEqual(r_piano["pages"], 1)
+            self.assertTrue(os.path.isfile(cond_png))
+            for pdf_file in (cond_pdf, piano_pdf):
+                with open(pdf_file, "rb") as f:
+                    self.assertTrue(f.read(5) == b"%PDF-")
+            with open(mid_p, "rb") as f:
+                raw_mid = f.read()
+            self.assertTrue(raw_mid.startswith(b"MThd"))
+            self.assertGreaterEqual(raw_mid.count(b"MTrk"), r_mid["tracks"] + 1)
+
+    def test_cli_sheet_and_agent_sheet_export(self):
+        """Verify `angelic-concerto sheet` CLI and `AngelicMaestroAgent(..., export_sheet=True)` integration."""
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            self._make_sample_orchestral_score(score_p)
+            sheet_dir = os.path.join(tmp, "cli_sheet")
+
+            cli_main([
+                "sheet",
+                "--score", score_p,
+                "--out-dir", sheet_dir,
+                "--prefix", "test_symphony",
+                "--formats", "musicxml", "mxl", "pdf", "mid",
+                "--layout", "full",
+                "--pdf-layout", "piano",
+            ])
+            for fn in ("test_symphony_full.musicxml", "test_symphony_full.mxl", "test_symphony_piano.pdf", "test_symphony.mid"):
+                self.assertTrue(os.path.isfile(os.path.join(sheet_dir, fn)), f"Missing {fn}")
+
+            agent_dir = os.path.join(tmp, "agent_run")
+            maestro = AngelicMaestroAgent(provider="local")
+            report = maestro.run(
+                brief="4-minute pastoral winter symphony",
+                out_dir=agent_dir,
+                render_audio=False,
+                export_sheet=True,
+            )
+            self.assertIn("sheet_music", report)
+            self.assertEqual(set(report["sheet_music"]["outputs"].keys()), {"musicxml", "mxl", "pdf", "mid"})
+            with open(os.path.join(agent_dir, "MAESTRO_NOTES.md")) as f:
+                notes = f.read()
+            self.assertIn("## Exported Sheet Music", notes)
 
 
 if __name__ == "__main__":

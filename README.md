@@ -141,11 +141,25 @@ angelic-concerto run --preset aeterna_fantasia_ff200 --out-dir output/aeterna_fa
 Or run individual stages:
 ```bash
 angelic-concerto compose --preset aeterna_fantasia_ff200 --out output/score.json
+angelic-concerto sheet   --score output/score.json --out-dir output/sheet_music --formats musicxml mxl pdf mid
 angelic-concerto render  --score output/score.json --out-dir output/stems --workers 8
 angelic-concerto mix     --score output/score.json --stems output/stems \
                          --session output/master.scraft --wav output/master_48k24b.wav --mp3 output/master_320k.mp3
 angelic-concerto qc      --wav output/master_48k24b.wav --score output/score.json --png output/master_qc.png
 ```
+
+### Sheet Music Export (MusicXML, MXL, Engraved PDF, MIDI)
+Export any compiled `score.json` into printable and editable orchestral sheet music:
+```bash
+# Full 29-part orchestral MusicXML/MXL, landscape condensed PDF, and multi-track MIDI
+angelic-concerto sheet --score output/score.json --out-dir output/sheet_music \
+  --formats musicxml mxl pdf mid --layout full --pdf-layout condensed
+
+# Playable solo piano reduction (Grand Staff MusicXML + printable PDF)
+angelic-concerto sheet --score output/score.json --out-dir output/sheet_music \
+  --formats musicxml pdf --layout piano --pdf-layout piano
+```
+Pass `--sheet-music` to `angelic-concerto run` or `angelic-concerto agent` to generate sheet music automatically alongside the audio master. Compatible with MuseScore, Dorico, Sibelius, Finale, Logic Pro, and Flat.io.
 
 ---
 

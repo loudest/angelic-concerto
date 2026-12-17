@@ -48,6 +48,7 @@ angelic-concerto agent "<user brief>" \
 ```
 - Supported `--provider` values: `gemini`, `openai`, `anthropic`, `lmstudio`, or offline zero-key `local`.
 - Add `--plan-only` to generate and validate `blueprint.json`, `score.json`, and `MAESTRO_NOTES.md` before rendering audio.
+- Add `--sheet-music` (or run `angelic-concerto sheet --score <score.json> --out-dir <dir>`) to export orchestral sheet music in MusicXML 4.0 (`.musicxml`), compressed `.mxl`, printable engraved `.pdf` (`full`, `condensed`, or `piano` layout), and multi-track `.mid`.
 
 ### Mode C — Bespoke Python Preset Authoring
 When the user requests deeply customized leitmotifs, bespoke instrumentation (e.g., extra soloists, custom percussion, or exact bar-by-bar counterpoint), author a new preset under `presets/<slug>.py` using `ConductorMap`, `OrchTrack`, `place_melody`, `add_harp_glissando`, and `write_score_project`, then execute `angelic-concerto run --preset presets/<slug>.py --out-dir output/<slug> --open`.

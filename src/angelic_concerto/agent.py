@@ -23,6 +23,7 @@ from typing import Dict, Optional
 from .blueprint_compiler import compile_blueprint_to_score
 from .qc import analyze_master
 from .renderer import render_score
+from .sheet_music import export_sheet_music
 from .soundcraft_bridge import (
     DEFAULT_BUS_CONFIGS,
     build_and_bounce_session,
@@ -241,8 +242,8 @@ class AngelicMaestroAgent:
         raise RuntimeError(f"Agent failed to produce a valid blueprint after retries: {last_errs}")
 
     def run(self, brief: str, out_dir: str, render_audio: bool = True, mix_soundcraft: bool = True,
-            open_gui: bool = False, max_qc_passes: int = 2) -> dict:
-        """Execute the full autonomous Plan -> Compile -> Render -> Mix -> QC -> Auto-Polish loop."""
+            open_gui: bool = False, max_qc_passes: int = 2, export_sheet: bool = False) -> dict:
+        """Execute the full autonomous Plan -> Compile -> (Sheet) -> Render -> Mix -> QC -> Auto-Polish loop."""
         out = os.path.abspath(out_dir)
         os.makedirs(out, exist_ok=True)
 
@@ -269,6 +270,9 @@ class AngelicMaestroAgent:
             "track_count": len(score["tracks"]),
             "passes": [],
         }
+
+        if export_sheet:
+            report["sheet_music"] = export_sheet_music(score_path, out_dir=os.path.join(out, "sheet_music"))
 
         if not render_audio:
             self._write_maestro_notes(out, bp, report)
@@ -350,5 +354,9 @@ class AngelicMaestroAgent:
                 lines.append(f"- **LUFS:** `{b.get('lufs', 0):.2f}` | **Peak:** `{b.get('peak_db', 0):+.2f} dBFS` | **True Peak:** `{b.get('true_peak_db', 0):+.2f} dBTP`")
             for fnd in last.get("findings", []):
                 lines.append(f"- {fnd}")
+        if report.get("sheet_music"):
+            lines += ["", "## Exported Sheet Music"]
+            for fmt, info in sorted(report["sheet_music"].get("outputs", {}).items()):
+                lines.append(f"- **{fmt.upper()}:** `{info['path']}`")
         with open(os.path.join(out_dir, "MAESTRO_NOTES.md"), "w") as f:
             f.write("\n".join(lines) + "\n")
