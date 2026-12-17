@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 Key design guarantees:
-- **Zero Arbitrary Code Execution:** The LLM outputs a strictly validated JSON **Symphonic Blueprint**, compiled deterministically into a 27-track 200-piece orchestral `score.json` by `blueprint_compiler.py`.
+- **Zero Arbitrary Code Execution:** The LLM outputs a strictly validated JSON **Symphonic Blueprint**, compiled deterministically into a scaled `N`-piece orchestral `score.json` (`16` to `200` musicians via `symphony_size.py`, up to 27 tracks at `x-large=200`) by `blueprint_compiler.py`.
 - **Zero Extra HTTP Dependencies:** All LLM providers use Python's stdlib `urllib.request`, keeping installation fast and reliable.
 - **Self-Healing QC Critic:** If Pass 1 triggers clipping, true-peak overshoot (`> -1.0 dBTP`), over-compression (`crest < 9.5 dB`), out-of-range LUFS (`> -10.5` or `< -16.5`), or low-mid mud (`> 45%`), `AngelicMaestroAgent` computes targeted `bus_deltas`, updates `bus_configs`, clears stale SoundCraft `Audio Files/` cache, and re-bounces Pass 2 automatically.
 
@@ -100,19 +100,26 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 ```python
 from angelic_concerto import AngelicMaestroAgent
 
-maestro = AngelicMaestroAgent(provider="gemini", model="gemini-2.5-pro")
+maestro = AngelicMaestroAgent(
+    provider="gemini",
+    model="gemini-2.5-pro",
+    engine_backend="auto",   # prefers Rust > Go > C++20
+    symphony_size="large",   # 100 musicians (or small=30, medium=60, x-large=200, or 16..200)
+)
 report = maestro.run(
     brief="7-minute Secret of Mana x Final Fantasy sky-temple symphony with grand piano and cello",
     out_dir="output/sky_temple",
     max_qc_passes=2,
+    export_sheet=True,
     open_gui=True,
 )
-print(report["title"], report["duration_sec"], report["passes"][-1]["passed"])
+print(report["title"], report["duration_sec"], report["symphony_size"]["musicians"], report["passes"][-1]["passed"])
 ```
 
 Outputs generated inside `out_dir`:
-- `blueprint.json` — Validated multi-movement LLM plan
-- `score.json` — Compiled 27-track 200-person SSO score with `ConductorMap` rubato & `CC1/CC11` curves
-- `stems/*.wav` — 48 kHz / 24-bit studio-sampled orchestral stems with 5-tier hall acoustics
+- `blueprint.json`: Validated multi-movement LLM plan
+- `score.json`: Compiled N-piece SSO score (`16..200` musicians) with `ConductorMap` rubato & `CC1/CC11` curves
+- `stems/*.wav`: 48 kHz / 24-bit studio-sampled orchestral stems with 5-tier hall acoustics
 - `master.scraft`, `master_48k24b.wav`, `master_320k.mp3`, `master_qc.png`
-- `MAESTRO_NOTES.md` & `agent_session_report.json` — Conductor notes and per-pass QC audit trail
+- `sheet_music/*` (when `export_sheet=True`): MusicXML 4.0, `.mxl`, vector `.pdf`, and `.mid`
+- `MAESTRO_NOTES.md` & `agent_session_report.json`: Conductor notes, symphony roster summary, and per-pass QC audit trail

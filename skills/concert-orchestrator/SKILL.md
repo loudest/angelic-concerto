@@ -22,14 +22,15 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
    bash scripts/setup_samples.sh
    ```
 
-## Autonomous 5-Stage Production Workflow
+## Autonomous 6-Stage Production Workflow
 
 1. **Design the Symphonic Blueprint** *(activate `jrpg-symphonic-composer`)*:
    - Lock exact target duration (e.g., `240.000 s` or `420.000 s`) using `ConductorMap` with clean integer BPMs and expressive rubato per movement.
-   - Define harmonic modulations, key lifts (`+2`, `+4`), dynamic breathing drops (`6–8 dB` contrast between intimate solo interludes and tutti climaxes), and exact lead-instrument handoffs.
+   - Choose target orchestra size via `--symphony-size` (`small=30`, `medium=60`, `large=100`, `x-large=200`, or any integer `16..200`).
+   - Define harmonic modulations, key lifts (`+2`, `+4`), dynamic breathing drops (`6-8 dB` contrast between intimate solo interludes and tutti climaxes), and exact lead-instrument handoffs.
    - Write a Python preset using `angelic_concerto.composer` and run:
      ```bash
-     angelic-concerto compose --preset <preset_or_script> --out output/score.json
+     angelic-concerto compose --preset <preset_or_script> --out output/score.json --symphony-size large
      ```
 2. **Render Real Multi-Desk Orchestral Stems** *(activate `acoustic-hall-engineer`)*:
    - Render all stems in parallel across CPU cores via the compiled Rust, Go, or C++20 engine (auto prefers `Rust > Go > C++20`, override with `--backend rust|go|cpp` or `ANGELIC_ENGINE_BACKEND`) + 5-tier physical concert hall convolution:
@@ -50,6 +51,8 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
      ```
    - Confirm: exact duration, `0` clips, `true_peak_db <= -1.0 dBTP`, `-13.5 <= lufs <= -11.5`, positive stereo correlation (`+0.30` to `+0.75`), clear movement dynamic range, and silent tail (`<= -60 dBFS`).
    - If any movement feels muddy, harsh, or unbalanced, adjust faders/EQ and re-run `mix` (delete overwritten stem files from `Audio Files/` if any stem was re-rendered!).
-5. **Present & Launch**:
+5. **Export Sheet Music & Live-Score Video (Optional)** *(activate `sheet-music-and-video-export`)*:
+   - Export engraved orchestral or piano sheet music (`.musicxml`, `.mxl`, custom-page `.pdf`, `.mid`) via `angelic-concerto sheet` and synchronized Live-Score + SoundCraft MP4 videos (portrait Reels, landscape, or any custom `--dimensions WxH` with `--max-size-mb`) via `angelic-concerto video`.
+6. **Present & Launch**:
    - Open the finished session cleanly in SoundCraft (`open -n -a /Applications/Artcraft/SoundCraft.app --args output/master.scraft`).
-   - Report deliverables, movement timeline, verified loudness/headroom metrics, and session health.
+   - Report deliverables, orchestra size (`16..200`), active native DSP backend (`rust`, `go`, or `cpp20`), movement timeline, verified loudness/headroom metrics, and session health.

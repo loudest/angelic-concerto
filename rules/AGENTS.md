@@ -1,4 +1,4 @@
-# Angelic Concerto — Autonomous Orchestration Rules
+# Angelic Concerto: Autonomous Orchestration Rules
 
 When composing, rendering, mixing, or mastering symphonic works with **Angelic Concerto**:
 

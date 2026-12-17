@@ -23,7 +23,7 @@ Governs automated mixing, mastering, health verification, and listening QC in **
    - Slot A: `eq_7band` (`26 Hz` HPF, `+2.5 dB @ 68 Hz`, `-1.5 dB @ 270 Hz`, `+0.8 dB @ 3.5 kHz`, `+2.5 dB @ 10 kHz`)
    - Slot B: `compressor` bus glue (`threshold -14 dB`, `ratio 1.9`, `attack 30 ms`, `sc_hpf 100 Hz`)
    - Slot C: `saturator` subtle analog warmth (`drive 1.0`, `mix 12%`)
-   - Slot D: `compressor` **lookahead limiter** (`threshold -3.5 dB`, `ratio 20`, `attack 0.4 ms`, `limiter 1.0`, `lookahead 4.0 ms`) — prevents inter-sample true-peak overshoots!
+   - Slot D: `compressor` **lookahead limiter** (`threshold -3.5 dB`, `ratio 20`, `attack 0.4 ms`, `limiter 1.0`, `lookahead 4.0 ms`), preventing inter-sample true-peak overshoots.
    - Slot E: `maximizer` (`threshold -0.5 dB`, `ceiling -1.7 dB`, `release 95 ms`)
 4. **QC Acceptance Gates (`angelic-concerto qc`)**:
    - Exact sample duration matching the `ConductorMap`
