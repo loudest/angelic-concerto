@@ -2,7 +2,7 @@
 
 **An autonomous AI orchestration harness, Maestro agent, and compositional skill suite for generating realistic concert grand masterpieces.**
 
-> **Reference Master Sample:** Listen to [**Chronicles of the Mana Tree: Echoes Across Time (7:00)**](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree) on SoundCloud, composed, rendered across 38 real studio-sampled orchestral stems, mixed on a 49-track **ArtCraft SoundCraft** console, and verified end-to-end by this harness.
+> **Reference Master Sample:** Watch the full 7-minute [**Live-Score + ArtCraft SoundCraft Video on YouTube**](https://www.youtube.com/watch?v=Ekl1jKp4d5w) or listen to [**Chronicles of the Mana Tree: Echoes Across Time (7:00)**](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree) on SoundCloud, composed, rendered across 38 real studio-sampled orchestral stems, mixed on a 49-track **ArtCraft SoundCraft** console, and verified end-to-end by this harness.
 
 ---
 
@@ -82,7 +82,10 @@ If any headroom, loudness, or low-mid mud threshold trips, the agent automatical
 
 ### 1. *Chronicles of the Mana Tree: Echoes Across Time* (`7:00.000`)
 
-Listen on SoundCloud: **[https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree)**
+- **Watch Live-Score + SoundCraft Video (YouTube):** [https://www.youtube.com/watch?v=Ekl1jKp4d5w](https://www.youtube.com/watch?v=Ekl1jKp4d5w)
+- **Listen on SoundCloud:** [https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree](https://soundcloud.com/wonaldo/chronicles-of-the-mana-tree)
+
+[![Watch Chronicles of the Mana Tree Live-Score + SoundCraft Export on YouTube](https://img.youtube.com/vi/Ekl1jKp4d5w/hqdefault.jpg)](https://www.youtube.com/watch?v=Ekl1jKp4d5w)
 
 Reproducible from [`presets/chronicles_of_the_mana_tree.py`](presets/chronicles_of_the_mana_tree.py), an 8-movement, 7-minute *Chrono Trigger x Secret of Mana* symphonic suite (`38` real audio stems -> `49`-track SoundCraft console):
 
@@ -200,7 +203,7 @@ angelic-concerto sheet --score output/score.json --out-dir output/sheet_music \
 Pass `--sheet-music` to `angelic-concerto run` or `angelic-concerto agent` to generate sheet music automatically alongside the audio master. Compatible with MuseScore, Dorico, Sibelius, Finale, Logic Pro, and Flat.io.
 
 ### Live-Score + SoundCraft Video Export (Reels, Full-Song Landscape & Custom Dimensions)
-Render synchronized MP4 videos displaying a 3-staff live glowing sheet music score directly above ArtCraft SoundCraft multitrack waveforms, stereo VU meters, a 48-band FFT spectrum analyzer, and the symphonic bus console at any custom pixel resolution (`--dimensions WxH`, device presets, or `--width`/`--height`) with automatic portrait/landscape layout matching and aspect-safe `--fit contain|cover|stretch`:
+Render synchronized MP4 videos displaying a 3-staff live glowing sheet music score directly above ArtCraft SoundCraft multitrack waveforms, stereo VU meters, a 48-band FFT spectrum analyzer, and the symphonic bus console at any custom pixel resolution (`--dimensions WxH`, device presets, or `--width`/`--height`) with automatic portrait/landscape layout matching and aspect-safe `--fit contain|cover|stretch` (example output: [Watch Full 7:00 Export on YouTube](https://www.youtube.com/watch?v=Ekl1jKp4d5w)):
 ```bash
 # 45-second Portrait Instagram / TikTok Reel (1080x1920 @ 60 fps, starting at 5:00)
 angelic-concerto video --score output/score.json --stems output/stems --wav output/master_48k24b.wav \
