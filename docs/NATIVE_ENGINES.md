@@ -122,3 +122,10 @@ make test-go
 # max sample diff < 1e-4 & RMS diff < 1e-5, and cross-backend FFI fuzz/safety checks)
 make test
 ```
+
+---
+
+## Related Guides
+- [Architecture Deep-Dive](ARCHITECTURE.md)
+- [Security Policy](../SECURITY.md)
+- [Back to README](../README.md)

@@ -12,7 +12,20 @@ Angelic Concerto supports any orchestra size `N` from **`16` (minimum 4-family C
 | `large` | `100` | `60` (`16/14/12/10/8`) | `12` | `15` | `5` | `4` | `4` |
 | `x-large` | `200` | `120` (`32/28/24/20/16`) | `12` | `22` | `6` | `4` | `36` |
 
-Any intermediate integer `N` in `[16, 200]` is smoothly Hamilton-apportioned so section counts sum strictly to `N`, while multi-desk divisi counts (`1..3`), stage panning spread, unison detune cents, timing jitter, and hall wetness scale proportionally.
+Any intermediate integer `N` in `[16, 200]` is smoothly Hamilton-apportioned so section counts sum strictly to `N`, while multi-desk divisi counts (`1..3`), stage panning spread, unison detune cents, timing jitter, and hall wetness scale proportionally:
+
+- **`16` (min):** Minimum Chamber Symphony (`1` desk, tight chamber seating & acoustics).
+- **`small` (`35`):** Modern Chamber / Classical Symphony (`1` desk, intimate stage spread, no cathedral organ/choir).
+- **`medium` (`65`):** Film / Studio Scoring Symphony (`2` desks, balanced studio orchestral seating).
+- **`large` (`100`):** Full Modern Concert Philharmonic (`2` desks, full concert hall philharmonic width).
+- **`x-large` (`200`):** Monumental Grand Symphony + Choir (`2-3` desks, full Suntory / Abbey Road 200-piece scale).
+
+### CLI Examples (`--symphony-size`)
+```bash
+angelic-concerto agent "5-minute winter starlight symphony" --provider local --symphony-size large --out-dir output/winter_100
+angelic-concerto compose --preset chronicles_of_the_mana_tree --out output/chronicles_medium.json --symphony-size medium
+angelic-concerto run --preset aeterna_fantasia_ff200 --out-dir output/aeterna_75 --symphony-size 75
+```
 
 ## Symphonic Seating & Bus Topology (200-Piece `x-large` Reference)
 
@@ -31,4 +44,11 @@ Any intermediate integer `N` in `[16, 200]` is smoothly Hamilton-apportioned so 
 - **Separate Articulations Beat Keyswitching Loops:** Rendering Legato, Staccato, Tremolo, and Pizzicato onto independent mixer channels allows bespoke EQ, hall sends, and bus compression per articulation.
 - **Keep Organ & Sub-Brass Carved:** A 5-rank pipe organ easily dominates `180–350 Hz`. High-pass at `36 Hz`, notch `240 Hz` by `-3.2 dB`, and sit the organ fader around `-4.4 dB` so it supports rather than masks strings and piano.
 - **Avoid Inter-Sample True-Peak Overshoot:** Always place a lookahead limiter (`compressor` with `limiter: 1.0`, `lookahead: 4.0 ms`, `threshold: -3.5 dB`) immediately before SoundCraft's sample-peak `maximizer` (`ceiling: -1.7 dB`).
-- **Maintain `6–8 dB` Dynamic Range Across Movements:** Pull back to intimate solo piano, cello, flute, harp, and English horn passages (`-18.5` to `-22 dBFS`) between full-tutti climaxes (`-13 dBFS`) so the 200-person orchestra feels monumental.
+- **Maintain `6-8 dB` Dynamic Range Across Movements:** Pull back to intimate solo piano, cello, flute, harp, and English horn passages (`-18.5` to `-22 dBFS`) between full-tutti climaxes (`-13 dBFS`) so the 200-person orchestra feels monumental.
+
+---
+
+## Related Guides
+- [Architecture Deep-Dive](ARCHITECTURE.md)
+- [Reproducible Flagship Masterpieces](FLAGSHIP_MASTERPIECES.md)
+- [Back to README](../README.md)

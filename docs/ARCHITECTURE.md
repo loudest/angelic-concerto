@@ -32,5 +32,27 @@ Angelic Concerto decouples **musical intelligence**, **N-size orchestral scaling
 - **`sheet_music.py`** exports measure-balanced MusicXML 4.0 (`.musicxml`), compressed `.mxl` (with `ElementTree`-serialized `META-INF/container.xml`), multi-track Standard MIDI (`.mid`), and vector `.pdf` scores (`full`, `condensed`, and `piano` layouts) with sanitized prefixes, layout allowlists, `MAX_TOTAL_BARS=2048`, and custom physical print/tablet page sizes (`--page-size letter|a4|a3|tabloid|concert|conductor|ipad|WxH[in|mm|cm|pt]`).
 - **`video_export.py`** renders sample-locked synchronized MP4 videos pairing a live scrolling 3-staff engraved score (with glowing active noteheads, pitch pills, and live key signatures) directly above ArtCraft SoundCraft multitrack waveforms, stereo VU meters, a 48-band FFT spectrum analyzer, and the bus console. Enforces resolution (`<= 7680x4320`), FPS (`1..120`), strip canvas (`<= 120000 px`), bar (`<= 2048`), and icon (`<= 4096 px`) bounds, `x264` preset allowlists, subprocess timeouts, and `os.path.abspath()` FFmpeg path hygiene alongside `--fit contain|cover|stretch` and 2-pass `--max-size-mb` compression.
 
+## Stage-by-Stage CLI Commands
+Run any individual stage directly instead of `angelic-concerto run`:
+```bash
+angelic-concerto compose --preset aeterna_fantasia_ff200 --out output/score.json --symphony-size large
+angelic-concerto sheet   --score output/score.json --out-dir output/sheet_music --formats musicxml mxl pdf mid
+angelic-concerto render  --score output/score.json --out-dir output/stems --workers 8 --backend rust  # auto prefers rust > go > cpp
+angelic-concerto mix     --score output/score.json --stems output/stems \
+                         --session output/master.scraft --wav output/master_48k24b.wav --mp3 output/master_320k.mp3
+angelic-concerto qc      --wav output/master_48k24b.wav --score output/score.json --png output/master_qc.png
+angelic-concerto video   --score output/score.json --stems output/stems --wav output/master_48k24b.wav \
+                         --out output/live_score_1080p.mp4 --dimensions 1920x1080 --fps 30
+```
+
 ## Defense-in-Depth & Security Architecture
 - See [`SECURITY.md`](../SECURITY.md) for the complete threat model and security control matrix covering bundled-only preset sandboxing (`--allow-external-preset`), canonical path confinement, SFZ/RIFF hardening, native FFI validation, HTTPS-only/no-redirect LLM clients (`x-goog-api-key` + isolated `LMSTUDIO_API_KEY`), and pinned-commit SSO sample verification.
+
+---
+
+## Related Guides
+- [Autonomous AI Maestro Agent](MAESTRO_AGENT.md)
+- [Native DSP Engines (Rust, Go, C++20)](NATIVE_ENGINES.md)
+- [ArtCraft SoundCraft Automation](SOUNDCRAFT_AUTOMATION.md)
+- [Sheet Music & Live-Score Video Export](SHEET_MUSIC_AND_VIDEO.md)
+- [Back to README](../README.md)
