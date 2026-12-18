@@ -17,6 +17,7 @@ import glob
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Dict, Optional, Union
@@ -24,6 +25,29 @@ from typing import Dict, Optional, Union
 MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject HTTP redirects so validated API URLs cannot be redirected to internal/cleartext hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "HTTP redirects are disabled for LLM API requests",
+            headers,
+            fp,
+        )
+
+
+def _build_safe_opener(*, allow_http_loopback: bool = False) -> urllib.request.OpenerDirector:
+    handlers = [urllib.request.HTTPSHandler(), _NoRedirectHandler(), urllib.request.HTTPErrorProcessor()]
+    if allow_http_loopback:
+        handlers.insert(0, urllib.request.HTTPHandler())
+    opener = urllib.request.OpenerDirector()
+    for h in handlers:
+        opener.add_handler(h)
+    return opener
 
 
 def _validate_api_url(url: str, *, allow_http_loopback: bool = False) -> str:
@@ -151,10 +175,10 @@ class LLMClient:
         allow_http_loopback: bool = False,
     ) -> dict:
         safe_url = _validate_api_url(url, allow_http_loopback=allow_http_loopback)
-        req = urllib.request.Request(
-            safe_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        body = json.dumps(payload, allow_nan=False).encode("utf-8")
+        req = urllib.request.Request(safe_url, data=body, headers=headers, method="POST")
+        opener = _build_safe_opener(allow_http_loopback=allow_http_loopback)
+        with opener.open(req, timeout=180) as resp:
             raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
             if len(raw) > MAX_HTTP_RESPONSE_BYTES:
                 raise ValueError(f"LLM HTTP response exceeded {MAX_HTTP_RESPONSE_BYTES} bytes.")
@@ -179,7 +203,8 @@ class LLMClient:
         base = (self.base_url or os.environ.get("LMSTUDIO_URL" if is_lms else "OPENAI_BASE_URL")
                 or ("http://127.0.0.1:1234/v1" if is_lms else "https://api.openai.com/v1")).rstrip("/")
         base = _validate_api_url(base, allow_http_loopback=is_lms).rstrip("/")
-        api_key = os.environ.get("OPENAI_API_KEY", "lm-studio" if is_lms else "")
+        # Isolate LM Studio auth so OPENAI_API_KEY is never leaked to a local/plaintext server.
+        api_key = os.environ.get("LMSTUDIO_API_KEY", "lm-studio") if is_lms else os.environ.get("OPENAI_API_KEY", "")
         if not api_key and not is_lms:
             raise EnvironmentError("OPENAI_API_KEY is not set.")
         model = _validate_model_name(self.model or ("local-model" if is_lms else "gpt-4.1"))

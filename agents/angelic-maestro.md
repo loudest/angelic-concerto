@@ -55,7 +55,7 @@ angelic-concerto agent "<user brief>" \
 - Run `angelic-concerto video --score <score.json> --stems <stems_dir> --wav <master.wav> --out <video.mp4>` with `--dimensions WxH` (e.g. `1920x1080`, `1080x1350`, `1080x1080`, `3840x2160`, `iphone18-ultra`, `reel`, `4:5`, `4k`), optional `--width`/`--height`, `--fit contain|cover|stretch`, `--start`, `--duration`, `--fps`, and `--max-size-mb` to export synchronized Live-Score + ArtCraft SoundCraft videos for any screen or platform.
 
 ### Mode C: Bespoke Python Preset Authoring
-When the user requests deeply customized leitmotifs, bespoke instrumentation (e.g., extra soloists, custom percussion, or exact bar-by-bar counterpoint), author a new preset under `presets/<slug>.py` using `ConductorMap`, `OrchTrack`, `place_melody`, `add_harp_glissando`, and `write_score_project`, then execute `angelic-concerto run --preset presets/<slug>.py --out-dir output/<slug> --open`.
+When the user requests deeply customized leitmotifs, bespoke instrumentation (e.g., extra soloists, custom percussion, or exact bar-by-bar counterpoint), author a new preset under `presets/<slug>.py` using `ConductorMap`, `OrchTrack`, `place_melody`, `add_harp_glissando`, and `write_score_project`, then execute `angelic-concerto run --preset <slug> --out-dir output/<slug> --open`. Only pass `--allow-external-preset` if the user explicitly asks to execute a trusted script outside `presets/`.
 
 ---
 
@@ -73,7 +73,12 @@ When the user requests deeply customized leitmotifs, bespoke instrumentation (e.
    - Final 0.2 s Tail: silent (`<= -55.0 dBFS`)
    - `session.audio_health.healthy == true`
 5. **Re-Bounce Hygiene:** Whenever re-rendering or running QC pass 2+, always pass `clear_cached_audio_files=True` so SoundCraft reloads fresh WAV stems instead of stale `Audio Files/` caches.
-6. **macOS SoundCraft GUI Launch:** Always open `.scraft` bundles via `open -n -a /Applications/Artcraft/SoundCraft.app --args <path>`.
+6. **macOS SoundCraft GUI Launch:** Always open `.scraft` bundles via `open -n -a /Applications/Artcraft/SoundCraft.app --args <path>` (`open_session_in_soundcraft` validates the `.scraft` suffix and file existence).
+7. **Hardened Security & Sandboxing Controls (`SECURITY.md`):**
+   - Preset CLI loading restricts execution to bundled `presets/` unless `--allow-external-preset` is explicitly passed.
+   - All stem filenames, SFZ `#include`/`sample=` paths, SoundCraft cache cleanups, and sheet prefixes enforce canonical `realpath` confinement and symlink safety.
+   - LLM requests enforce `https://` for remote providers (loopback `http://` only for `lmstudio`), disable HTTP redirects, isolate `LMSTUDIO_API_KEY` from `OPENAI_API_KEY`, pass Gemini keys via `x-goog-api-key`, cap response sizes (4 MiB), and reject `NaN` JSON payloads.
+   - Native Rust, Go, and C++20 engines validate FFI pointers, frame/sample-rate caps, asymmetric `cc1`/`cc11` pointers, and non-finite parameters before DSP rendering.
 
 ---
 

@@ -100,17 +100,25 @@ Every backend exports identical C symbols with matching `#[repr(C)]` / `typedef 
 - `const char* engine_backend_name()`: Returns static NUL-terminated `"rust"`, `"go"`, or `"cpp20"`.
 - `int32_t engine_cpp_standard()` *(C++20 only)*: Returns `__cplusplus` (`>= 202002`).
 
+### Memory Safety, FFI Validation & Compiler Hardening
+
+All three native engines enforce identical defensive checks at the C ABI boundary (`render_sfz_track`):
+- **Pointer & Range Guards**: Reject null required pointers, `num_samples <= 0`, `num_regions <= 0`, `num_events <= 0`, `total_frames <= 0`, `total_frames > INT32_MAX / 2` (preventing stereo buffer index overflow), and `out_sr <= 0` or `out_sr > 384000`.
+- **Asymmetric CC Buffer Safety**: Passing only `cc1_curve` or only `cc11_curve` (with the other pointer null) safely clamps each active curve independently without null dereferences or panics.
+- **Non-Finite (`NaN`/`Inf`) Sanitization**: Non-finite envelope times, vibrato rates/phases, detune cents, CC values, and playback positions are sanitized to safe finite defaults, and playback loops check `std::isfinite(pos)` / `pos.is_finite()` / `!math.IsNaN(pos) && !math.IsInf(pos, 0)` so `NaN` can never bypass array bounds.
+- **64-Bit Frame Index Arithmetic & Hardened Compiler Flags**: C++20 uses 64-bit arithmetic for frame offsets and envelope frame lengths (eliminating 32-bit signed integer overflow UB) and builds with `-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra -Wformat -Wformat-security` (plus `-D_FORTIFY_SOURCE=2` on Linux). Rust is verified clean with `cargo clippy --all-targets -- -D warnings`, and Go with `go vet ./...`.
+
 ### Running Native & 3-Way Parity Tests
 ```bash
-# Rust crate unit tests (4 tests)
+# Rust crate unit tests (5 tests, including asymmetric CC & NaN/Inf FFI safety) + Clippy
 make test-rust
-# or: cargo test --manifest-path engine/rust/Cargo.toml
+cargo clippy --manifest-path engine/rust/Cargo.toml --all-targets -- -D warnings
 
-# Go package unit tests (3 tests)
+# Go package unit tests (4 tests, including asymmetric CC & NaN/Inf FFI safety) + go vet
 make test-go
-# or: (cd engine/go && go test -v ./...)
+(cd engine/go && go vet ./...)
 
-# Full Python harness test suite (includes Rust > Go > C++20 priority and 3-way audio parity:
-# verifies max sample diff < 1e-4 and RMS diff < 1e-5 across Rust, Go, and C++20)
+# Full Python harness test suite (includes Rust > Go > C++20 priority, 3-way audio parity
+# max sample diff < 1e-4 & RMS diff < 1e-5, and cross-backend FFI fuzz/safety checks)
 make test
 ```

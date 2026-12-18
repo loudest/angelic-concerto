@@ -281,6 +281,10 @@ def _classify_instrument(track: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+MAX_TOTAL_BARS = 2048
+VALID_SHEET_LAYOUTS = {"full", "condensed", "piano"}
+
+
 def _build_bar_timeline(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int]:
     """Build exact per-bar metadata (start_sec, end_sec, bpm, key, fifths, mode, segment_name)."""
     segments = spec.get("segments") or []
@@ -309,6 +313,8 @@ def _build_bar_timeline(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int
     bars: List[Dict[str, Any]] = []
     for seg_idx, seg in enumerate(segments):
         nb = int(seg["num_bars"])
+        if nb < 0 or (len(bars) + nb) > MAX_TOTAL_BARS:
+            raise ValueError(f"Total bar count exceeds maximum allowed ({MAX_TOTAL_BARS}).")
         bpm = float(seg["bpm"])
         if not math.isfinite(bpm) or bpm <= 0.0:
             raise ValueError(f"Invalid segment BPM in score: {bpm}")
@@ -767,6 +773,9 @@ def export_musicxml(
 
     Returns a summary dict with `path`, `layout`, `parts`, `measures`, and `note_events`.
     """
+    if layout not in VALID_SHEET_LAYOUTS:
+        raise ValueError(f"Invalid sheet music layout '{layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
+
     with open(score_json_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
@@ -1266,6 +1275,9 @@ def export_sheet_pdf(
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
 
+    if layout not in VALID_SHEET_LAYOUTS:
+        raise ValueError(f"Invalid sheet music layout '{layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
+
     with open(score_json_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
@@ -1488,6 +1500,11 @@ def export_sheet_music(
     Unified high-level sheet music exporter producing MusicXML, compressed `.mxl`,
     printable engraved `.pdf` (with optional custom page dimensions), and multi-track `.mid`.
     """
+    if layout not in VALID_SHEET_LAYOUTS:
+        raise ValueError(f"Invalid sheet music layout '{layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
+    if pdf_layout not in VALID_SHEET_LAYOUTS:
+        raise ValueError(f"Invalid PDF layout '{pdf_layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
+
     with open(score_json_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 

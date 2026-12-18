@@ -99,7 +99,7 @@ build_cpp() {
         return 1
     fi
     echo "Compiling Angelic Concerto native C++20 SFZ DSP engine ($OS / $CXX)..."
-    local harden_flags=(-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra)
+    local harden_flags=(-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra -Wformat -Wformat-security)
     if [[ "$OS" == "Linux" ]]; then
         harden_flags+=(-D_FORTIFY_SOURCE=2)
     fi

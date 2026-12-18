@@ -233,14 +233,27 @@ def resolve_sso_dir(explicit_dir: str = None) -> str:
     )
 
 
+MAX_SFZ_FILES_PER_TRACK = 32
+MAX_VOICE_EVENTS_PER_TRACK = 500000
+
+
 def build_cc_curve(cc_points, total_frames: int, default_val: float = 96.0) -> np.ndarray:
     num_blocks = (total_frames + 63) // 64
+    safe_default = float(default_val) if math.isfinite(float(default_val)) else 96.0
     if not cc_points:
-        return np.full(num_blocks, float(default_val), dtype=np.float32)
-    pts = sorted(cc_points, key=lambda x: x[0])
+        return np.full(num_blocks, safe_default, dtype=np.float32)
+    pts = [
+        (float(p[0]), float(p[1]))
+        for p in cc_points
+        if math.isfinite(float(p[0])) and math.isfinite(float(p[1]))
+    ]
+    if not pts:
+        return np.full(num_blocks, safe_default, dtype=np.float32)
+    pts.sort(key=lambda x: x[0])
     xs = np.array([p[0] / 64.0 for p in pts], dtype=np.float64)
     ys = np.array([p[1] for p in pts], dtype=np.float64)
     interp = np.interp(np.arange(num_blocks, dtype=np.float64), xs, ys, left=ys[0], right=ys[-1])
+    interp = np.nan_to_num(interp, nan=safe_default, posinf=127.0, neginf=0.0)
     return np.clip(interp, 0.0, 127.0).astype(np.float32)
 
 
@@ -257,9 +270,12 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     fname = safe_stem_filename(tcfg["filename"])
     out_path = safe_child_path(out_dir, fname, allow_abs_within_base=False)
 
+    sfz_list = tcfg["sfz_files"]
+    if not isinstance(sfz_list, list) or len(sfz_list) > MAX_SFZ_FILES_PER_TRACK:
+        raise ValueError(f"Track '{fname}' has invalid sfz_files count (max {MAX_SFZ_FILES_PER_TRACK}).")
     all_regions = []
     default_cc1 = 96.0
-    for item in tcfg["sfz_files"]:
+    for item in sfz_list:
         rel, gdb = (item[0], float(item[1])) if isinstance(item, (list, tuple)) else (item, 0.0)
         full_p = safe_child_path(sso_dir, rel, allow_abs_within_base=True)
         regs, d_cc1 = parse_sfz(full_p, extra_gain_db=gdb, allowed_root=sso_dir)
@@ -325,6 +341,10 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     desks = int(tcfg.get("desks", 1))
     if not (1 <= desks <= MAX_DESKS):
         raise ValueError(f"Track '{fname}' desks={desks} out of allowed range [1, {MAX_DESKS}].")
+    if len(notes) * desks > MAX_VOICE_EVENTS_PER_TRACK:
+        raise ValueError(
+            f"Track '{fname}' exceeds maximum voice event limit ({len(notes) * desks} > {MAX_VOICE_EVENTS_PER_TRACK})."
+        )
     base_pan = float(tcfg.get("pan", 0.0))
     pan_spread = float(tcfg.get("pan_spread", 0.16))
     timing_ms = float(tcfg.get("timing_ms", 10.0))
@@ -332,6 +352,12 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     vib_rate = float(tcfg.get("vib_rate", 5.2))
     vib_depth = float(tcfg.get("vib_depth", 0.0))
     vib_delay = float(tcfg.get("vib_delay", 0.24))
+    for pname, pval in (
+        ("pan", base_pan), ("pan_spread", pan_spread), ("timing_ms", timing_ms),
+        ("detune_cents", detune_c), ("vib_rate", vib_rate), ("vib_depth", vib_depth), ("vib_delay", vib_delay),
+    ):
+        if not math.isfinite(pval):
+            raise ValueError(f"Track '{fname}' has non-finite parameter {pname}={pval}")
 
     rng = random.Random(sum(ord(ch) * (idx + 1) for idx, ch in enumerate(fname)) & 0xFFFFFFFF)
     desk_gain = 1.0 / math.sqrt(float(desks))

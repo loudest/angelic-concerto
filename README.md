@@ -65,7 +65,7 @@ angelic-concerto agent "6-minute Final Fantasy crystal airship overture" \
 | **Google Gemini** | `--provider gemini` | `GEMINI_API_KEY` | `gemini-2.5-pro` |
 | **OpenAI** | `--provider openai` | `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`) | `gpt-4.1` |
 | **Anthropic Claude** | `--provider anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| **LM Studio (Local)** | `--provider lmstudio` | `LMSTUDIO_URL` (default `http://127.0.0.1:1234/v1`) | `local-model` |
+| **LM Studio (Local)** | `--provider lmstudio` | `LMSTUDIO_URL` (default `http://127.0.0.1:1234/v1`, optional `LMSTUDIO_API_KEY`) | `local-model` |
 | **Offline Local** | `--provider local` | *(none)* | deterministic maestro planner |
 
 ### Closed-Loop Acoustic QC Auto-Polish
@@ -243,19 +243,32 @@ To use the agent and skills in your workspace, open this repository directly or 
 
 ---
 
+## Security & Safety Controls
+
+Angelic Concerto enforces defense-in-depth across score planning, sample parsing, native DSP rendering, LLM API calls, and export subprocesses (see [`SECURITY.md`](SECURITY.md) for the full threat model and control matrix):
+
+- **Preset Sandboxing:** `compose --preset` and `run --preset` execute only bundled presets inside `presets/` by default; external Python files require explicit opt-in via `--allow-external-preset`. Autonomous agent planning compiles declarative JSON blueprints with zero `exec()`.
+- **Path Confinement & SFZ Hardening:** Canonical `realpath`-based confinement blocks path traversal (`..`), null bytes, and symlink escapes across stem filenames, SFZ `#include`/`sample=` directives, SoundCraft `Audio Files/` cache cleanup, and sheet music `--prefix` sanitization. SFZ parsing enforces single-pass `#define` expansion, structural/region caps (`8,192` regions), finite opcode sanitization, 60-byte RIFF `smpl` reads, and a bounded 1 GiB LRU sample cache.
+- **Native Engine FFI & Memory Safety:** Rust, Go, and C++20 engines validate pointers, reject out-of-range frame counts (`> INT32_MAX / 2`) and sample rates (`> 384 kHz`), sanitize `NaN`/`Inf` FFI inputs, handle asymmetric null `cc1`/`cc11` pointers, and build cleanly with `cargo clippy --all-targets -- -D warnings`, `go vet`, and `-fstack-protector-strong -Wall -Wextra -Wformat -Wformat-security`.
+- **LLM & Local RPC Hygiene:** Remote LLM providers enforce `https://`, disable HTTP redirects (`_NoRedirectHandler`), strip `file://`/`ftp://` URL handlers, authenticate Gemini via `x-goog-api-key` header, isolate LM Studio (`LMSTUDIO_API_KEY` never leaks `OPENAI_API_KEY`), cap HTTP/RPC response sizes, and serialize JSON with `allow_nan=False`.
+- **Pinned Sample Supply Chain:** `scripts/setup_samples.sh` fetches Sonatina Symphonic Orchestra (`peastman/sso`) at a pinned commit hash inside an isolated staging directory and verifies the commit SHA before moving it into place.
+
+---
+
 ## Running Tests
 
 ```bash
-make test       # Build available engines + run full Python integration & 3-way parity suite
+make test       # Build available engines + run full Python integration, security & 3-way parity suite
 make test-rust  # Run native Rust DSP crate unit tests (cargo test)
 make test-go    # Run native Go DSP package unit tests (go test)
 ```
 
-Runs the full automated unit & integration suite (`tests/test_harness.py`), verifying native Rust, Go, and C++20 engine compilation, automatic `Rust > Go > C++20` backend priority, 3-way Rust vs Go vs C++20 audio parity (`max_diff < 1e-4`), SFZ parsing (`#define`, `#include`, note names, loop regions), 5-tier concert hall IR convolution, both flagship presets (`chronicles_of_the_mana_tree` `420.000 s` & `aeterna_fantasia_ff200` `240.000 s`), sheet music & live-score video exports (including custom dimensions), declarative blueprint validation & compilation, QC gate self-critique, and the closed-loop `AngelicMaestroAgent` + CLI harness.
+Runs the full automated unit, integration, and security regression suite (`tests/test_harness.py`), verifying native Rust, Go, and C++20 engine compilation, automatic `Rust > Go > C++20` backend priority, 3-way Rust vs Go vs C++20 audio parity (`max_diff < 1e-4`), FFI non-finite/asymmetric-CC safety, SFZ parsing (`#define`, `#include`, note names, traversal/macro/opcode guards, loop regions), 5-tier concert hall IR convolution, both flagship presets (`chronicles_of_the_mana_tree` `420.000 s` & `aeterna_fantasia_ff200` `240.000 s`), sheet music & live-score video exports (including custom dimensions & bounds checks), declarative blueprint validation & compilation, LLM URL/redirect/key-isolation guards, symlink-safe QC & SoundCraft cache hygiene, QC gate self-critique, and the closed-loop `AngelicMaestroAgent` + CLI harness.
 
 ---
 
 ## Documentation
+- [Security Policy & Controls](SECURITY.md)
 - [Architecture Deep-Dive](docs/ARCHITECTURE.md)
 - [Native DSP Engines (Rust, Go, C++20)](docs/NATIVE_ENGINES.md)
 - [N-Size Symphonic Orchestration & Acoustic Guide (16-200 Musicians)](docs/ORCHESTRATION_GUIDE.md)

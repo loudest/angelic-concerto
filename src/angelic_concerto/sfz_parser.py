@@ -1,6 +1,7 @@
 """SFZ v1/v2 parser, RIFF smpl loop reader, and thread-safe bounded stereo sample cache."""
 
 from collections import OrderedDict
+import math
 import os
 import re
 import struct
@@ -17,13 +18,35 @@ NOTE_OFFSETS = {
 }
 
 MAX_SAMPLE_CACHE_BYTES = 1024 * 1024 * 1024  # 1 GiB LRU cap
+MAX_SAMPLE_FRAMES = 48000 * 600              # 10 min per individual sample file
 MAX_SFZ_DEPTH = 12
 MAX_SFZ_DEFINES = 256
 MAX_SFZ_DEFINE_LEN = 512
 MAX_SFZ_LINE_LEN = 16384
 MAX_SFZ_TOTAL_LINES = 100000
 MAX_SFZ_INCLUDES = 256
+MAX_SFZ_REGIONS = 8192
 MAX_RIFF_CHUNKS = 4096
+
+
+def _safe_sfz_float(val, default: float = 0.0, lo: float = -1e6, hi: float = 1e6) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return max(lo, min(hi, f))
+
+
+def _safe_sfz_int32(val, default: int = 0, lo: int = -(2**31), hi: int = 2**31 - 1) -> int:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return max(lo, min(hi, int(f)))
 
 _SAMPLE_CACHE = OrderedDict()
 _SAMPLE_CACHE_BYTES = 0
@@ -77,7 +100,9 @@ def read_wav_smpl_loop(path: str):
                         if num_loops >= 1:
                             l_start = struct.unpack("<I", data[44:48])[0]
                             l_end = struct.unpack("<I", data[48:52])[0]
-                            return int(l_start), int(l_end)
+                            if l_start < l_end <= MAX_SAMPLE_FRAMES:
+                                return int(l_start), int(l_end)
+                            return -1, -1
                     break
                 next_pos = cur_pos + csz + (csz & 1)
                 if next_pos <= cur_pos or next_pos > file_size:
@@ -96,6 +121,9 @@ def load_sample_cached(abs_path: str):
         if key in _SAMPLE_CACHE:
             _SAMPLE_CACHE.move_to_end(key)
             return _SAMPLE_CACHE[key]
+    info = sf.info(key)
+    if info.frames <= 0 or info.frames > MAX_SAMPLE_FRAMES:
+        raise ValueError(f"Audio sample frame count out of bounds ({info.frames} frames): {key}")
     data, sr = sf.read(key, dtype="float32", always_2d=True)
     if data.shape[1] == 1:
         data = np.repeat(data, 2, axis=1)
@@ -219,6 +247,8 @@ def parse_sfz(sfz_path: str, extra_gain_db: float = 0.0, allowed_root: str = Non
     def flush_region():
         nonlocal cur_region
         if cur_region is not None and "sample" in cur_region:
+            if len(raw_regions) >= MAX_SFZ_REGIONS:
+                raise ValueError(f"SFZ exceeds maximum region count ({MAX_SFZ_REGIONS}).")
             raw_regions.append(cur_region)
         cur_region = None
 
@@ -249,7 +279,7 @@ def parse_sfz(sfz_path: str, extra_gain_db: float = 0.0, allowed_root: str = Non
     default_path = control.get("default_path", "").replace("\\", "/")
     if default_path and (os.path.isabs(default_path) or "\x00" in default_path):
         raise ValueError(f"SFZ default_path absolute path not permitted: {default_path!r}")
-    default_cc1 = float(control.get("set_cc1", 96.0))
+    default_cc1 = _safe_sfz_float(control.get("set_cc1", 96.0), default=96.0, lo=0.0, hi=127.0)
 
     regions = []
     for r in raw_regions:
@@ -291,33 +321,45 @@ def parse_sfz(sfz_path: str, extra_gain_db: float = 0.0, allowed_root: str = Non
 
         regions.append({
             "sample_path": samp_abs,
-            "lokey": lo, "hikey": hi, "pitch_keycenter": center,
-            "lovel": int(float(r.get("lovel", 0))), "hivel": int(float(r.get("hivel", 127))),
-            "seq_pos": int(float(r.get("seq_position", 0))), "seq_len": int(float(r.get("seq_length", 0))),
-            "xfin_lovel": float(r.get("xfin_lovel", -1.0)), "xfin_hivel": float(r.get("xfin_hivel", -1.0)),
-            "xfout_lovel": float(r.get("xfout_lovel", -1.0)), "xfout_hivel": float(r.get("xfout_hivel", -1.0)),
-            "xfin_locc1": float(r.get("xfin_locc1", -1.0)), "xfin_hicc1": float(r.get("xfin_hicc1", -1.0)),
-            "xfout_locc1": float(r.get("xfout_locc1", -1.0)), "xfout_hicc1": float(r.get("xfout_hicc1", -1.0)),
-            "tune_cents": float(r.get("tune", 0.0)), "transpose": float(r.get("transpose", 0.0)),
-            "volume_db": float(r.get("volume", 0.0)) + float(r.get("group_volume", 0.0)) + extra_gain_db,
-            "gain_cc1_db": float(r.get("gain_cc1", 0.0)),
-            "amp_veltrack": float(r.get("amp_veltrack", 100.0)),
-            "pan": float(r.get("pan", 0.0)) / 100.0,
-            "offset": int(float(r.get("offset", 0))),
-            "ampeg_attack": float(r.get("ampeg_attack", 0.008)),
-            "ampeg_vel2attack": float(r.get("ampeg_vel2attack", 0.0)),
-            "ampeg_hold": float(r.get("ampeg_hold", 0.0)),
-            "ampeg_decay": float(r.get("ampeg_decay", 10.0)),
-            "ampeg_sustain": float(r.get("ampeg_sustain", 100.0)) / 100.0,
-            "ampeg_release": float(r.get("ampeg_release", 0.55)),
+            "lokey": _safe_sfz_int32(lo, 0, 0, 127), "hikey": _safe_sfz_int32(hi, 127, 0, 127),
+            "pitch_keycenter": _safe_sfz_int32(center, 60, 0, 127),
+            "lovel": _safe_sfz_int32(r.get("lovel", 0), 0, 0, 127),
+            "hivel": _safe_sfz_int32(r.get("hivel", 127), 127, 0, 127),
+            "seq_pos": _safe_sfz_int32(r.get("seq_position", 0), 0, 0, 1024),
+            "seq_len": _safe_sfz_int32(r.get("seq_length", 0), 0, 0, 1024),
+            "xfin_lovel": _safe_sfz_float(r.get("xfin_lovel", -1.0), -1.0, -1.0, 127.0),
+            "xfin_hivel": _safe_sfz_float(r.get("xfin_hivel", -1.0), -1.0, -1.0, 127.0),
+            "xfout_lovel": _safe_sfz_float(r.get("xfout_lovel", -1.0), -1.0, -1.0, 127.0),
+            "xfout_hivel": _safe_sfz_float(r.get("xfout_hivel", -1.0), -1.0, -1.0, 127.0),
+            "xfin_locc1": _safe_sfz_float(r.get("xfin_locc1", -1.0), -1.0, -1.0, 127.0),
+            "xfin_hicc1": _safe_sfz_float(r.get("xfin_hicc1", -1.0), -1.0, -1.0, 127.0),
+            "xfout_locc1": _safe_sfz_float(r.get("xfout_locc1", -1.0), -1.0, -1.0, 127.0),
+            "xfout_hicc1": _safe_sfz_float(r.get("xfout_hicc1", -1.0), -1.0, -1.0, 127.0),
+            "tune_cents": _safe_sfz_float(r.get("tune", 0.0), 0.0, -2400.0, 2400.0),
+            "transpose": _safe_sfz_float(r.get("transpose", 0.0), 0.0, -60.0, 60.0),
+            "volume_db": (
+                _safe_sfz_float(r.get("volume", 0.0), 0.0, -144.0, 36.0)
+                + _safe_sfz_float(r.get("group_volume", 0.0), 0.0, -144.0, 36.0)
+                + _safe_sfz_float(extra_gain_db, 0.0, -144.0, 36.0)
+            ),
+            "gain_cc1_db": _safe_sfz_float(r.get("gain_cc1", 0.0), 0.0, -144.0, 48.0),
+            "amp_veltrack": _safe_sfz_float(r.get("amp_veltrack", 100.0), 100.0, 0.0, 100.0),
+            "pan": _safe_sfz_float(r.get("pan", 0.0), 0.0, -100.0, 100.0) / 100.0,
+            "offset": _safe_sfz_int32(r.get("offset", 0), 0, 0, MAX_SAMPLE_FRAMES),
+            "ampeg_attack": _safe_sfz_float(r.get("ampeg_attack", 0.008), 0.008, 0.0, 60.0),
+            "ampeg_vel2attack": _safe_sfz_float(r.get("ampeg_vel2attack", 0.0), 0.0, -60.0, 60.0),
+            "ampeg_hold": _safe_sfz_float(r.get("ampeg_hold", 0.0), 0.0, 0.0, 60.0),
+            "ampeg_decay": _safe_sfz_float(r.get("ampeg_decay", 10.0), 10.0, 0.0, 120.0),
+            "ampeg_sustain": _safe_sfz_float(r.get("ampeg_sustain", 100.0), 100.0, 0.0, 100.0) / 100.0,
+            "ampeg_release": _safe_sfz_float(r.get("ampeg_release", 0.55), 0.55, 0.0, 120.0),
             "loop_mode": loop_mode,
-            "loop_start": int(float(r.get("loop_start", -1))),
-            "loop_end": int(float(r.get("loop_end", -1))),
-            "cutoff_hz": float(r.get("cutoff", -1.0)),
-            "cutoff_cc1_hz": float(r.get("cutoff_cc1", 0.0)),
-            "fil_veltrack_hz": float(r.get("fil_veltrack", 0.0)),
-            "fil_keycenter": parse_note(r.get("fil_keycenter", "60")),
-            "fil_keytrack": float(r.get("fil_keytrack", 0.0)),
+            "loop_start": _safe_sfz_int32(r.get("loop_start", -1), -1, -1, MAX_SAMPLE_FRAMES),
+            "loop_end": _safe_sfz_int32(r.get("loop_end", -1), -1, -1, MAX_SAMPLE_FRAMES),
+            "cutoff_hz": _safe_sfz_float(r.get("cutoff", -1.0), -1.0, -1.0, 24000.0),
+            "cutoff_cc1_hz": _safe_sfz_float(r.get("cutoff_cc1", 0.0), 0.0, -24000.0, 24000.0),
+            "fil_veltrack_hz": _safe_sfz_float(r.get("fil_veltrack", 0.0), 0.0, -24000.0, 24000.0),
+            "fil_keycenter": _safe_sfz_int32(parse_note(r.get("fil_keycenter", "60")), 60, 0, 127),
+            "fil_keytrack": _safe_sfz_float(r.get("fil_keytrack", 0.0), 0.0, -1200.0, 1200.0),
             "fil_poles": 2 if "2p" in r.get("fil_type", "lpf_1p").lower() else 1,
         })
     return regions, default_cc1

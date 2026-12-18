@@ -187,7 +187,10 @@ comp_info = compress_video_to_limit("output/full_7min.mp4", "output/full_7min_un
 
 ---
 
-## 4. Verification Checklist Before Delivery
+## 4. Export Safety Bounds & Verification Checklist Before Delivery
 
-1. **Sheet Music Audit:** Verify `unbalanced == 0` across all MusicXML part-measures, confirm `.mxl` contains `META-INF/container.xml`, verify `page_size_inches` matches the requested custom page size, and visually inspect `*_page1.png` for unclipped instrument labels, clean Unicode accidentals, and readable spacing.
-2. **Video Audit:** Run `ffprobe` on the output MP4 to verify exact requested `width x height` (even integers), `fps`, `duration`, `h264` (`yuv420p`), `aac` (`48000 Hz`, stereo), `+faststart` moov placement, and file size below any requested `--max-size-mb` ceiling. Visually inspect `--preview-png` (which is saved at the exact target custom dimensions) to confirm zero notehead stretching and clean playhead alignment between the 3-staff glowing notes and the SoundCraft waveforms.
+1. **Built-In Export Guards (`SECURITY.md`):**
+   - **Sheet Music:** `--prefix` is sanitized via `sanitize_filename_prefix()` (strips traversal, leading dashes, and special XML characters), `META-INF/container.xml` inside `.mxl` is generated via `xml.etree.ElementTree`, `--layout`/`--pdf-layout` are validated against `{"full", "condensed", "piano"}`, and total bar count is capped at `MAX_TOTAL_BARS = 2048`.
+   - **Video Export:** Dimensions are bounded to `160..7680` px (`<= 7680x4320`), FPS to `1..120`, scrolling strip width to `120000` px, score bars to `MAX_VIDEO_BARS = 2048`, and icon assets to `4096` px; `x264` presets are checked against `VALID_X264_PRESETS`; probe subprocesses (`sips`, `ffprobe`, `ffmpeg` encoder check) enforce 15 s timeouts; and all media paths are normalized with `os.path.abspath()`.
+2. **Sheet Music Audit:** Verify `unbalanced == 0` across all MusicXML part-measures, confirm `.mxl` contains well-formed `META-INF/container.xml`, verify `page_size_inches` matches the requested custom page size, and visually inspect `*_page1.png` for unclipped instrument labels, clean Unicode accidentals, and readable spacing.
+3. **Video Audit:** Run `ffprobe` on the output MP4 to verify exact requested `width x height` (even integers), `fps`, `duration`, `h264` (`yuv420p`), `aac` (`48000 Hz`, stereo), `+faststart` moov placement, and file size below any requested `--max-size-mb` ceiling. Visually inspect `--preview-png` (which is saved at the exact target custom dimensions) to confirm zero notehead stretching and clean playhead alignment between the 3-staff glowing notes and the SoundCraft waveforms.

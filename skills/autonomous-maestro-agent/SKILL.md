@@ -27,8 +27,8 @@ flowchart LR
 
 Key design guarantees:
 - **Zero Arbitrary Code Execution:** The LLM outputs a strictly validated JSON **Symphonic Blueprint**, compiled deterministically into a scaled `N`-piece orchestral `score.json` (`16` to `200` musicians via `symphony_size.py`, up to 27 tracks at `x-large=200`) by `blueprint_compiler.py`.
-- **Zero Extra HTTP Dependencies:** All LLM providers use Python's stdlib `urllib.request`, keeping installation fast and reliable.
-- **Self-Healing QC Critic:** If Pass 1 triggers clipping, true-peak overshoot (`> -1.0 dBTP`), over-compression (`crest < 9.5 dB`), out-of-range LUFS (`> -10.5` or `< -16.5`), or low-mid mud (`> 45%`), `AngelicMaestroAgent` computes targeted `bus_deltas`, updates `bus_configs`, clears stale SoundCraft `Audio Files/` cache, and re-bounces Pass 2 automatically.
+- **Hardened HTTP Transport & Credential Isolation:** All LLM providers use Python's stdlib `urllib.request` with strict endpoint validation (`https://` required for remote hosts; cleartext `http://` permitted only on loopback for `lmstudio`), disabled HTTP redirects (`_NoRedirectHandler`), no `file://`/`ftp://` URL handlers, `x-goog-api-key` header auth for Gemini (never in URL query strings), isolated `LMSTUDIO_API_KEY` for LM Studio (never forwarding `OPENAI_API_KEY`), model-name regex validation, a 4 MiB response size cap, and `allow_nan=False` JSON serialization.
+- **Self-Healing QC Critic:** If Pass 1 triggers clipping, true-peak overshoot (`> -1.0 dBTP`), over-compression (`crest < 9.5 dB`), out-of-range LUFS (`> -10.5` or `< -16.5`), or low-mid mud (`> 45%`), `AngelicMaestroAgent` computes targeted `bus_deltas`, updates `bus_configs`, clears stale SoundCraft `Audio Files/` cache safely (symlink-checked `.wav` files only), and re-bounces Pass 2 automatically.
 
 ---
 
@@ -48,7 +48,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 | **Google Gemini** | `--provider gemini` | `GEMINI_API_KEY` | `gemini-2.5-pro` |
 | **OpenAI** | `--provider openai` | `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`) | `gpt-4.1` |
 | **Anthropic Claude** | `--provider anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| **LM Studio (Local)** | `--provider lmstudio` | `LMSTUDIO_URL` (default `http://127.0.0.1:1234/v1`) | `local-model` |
+| **LM Studio (Local)** | `--provider lmstudio` | `LMSTUDIO_URL` (default `http://127.0.0.1:1234/v1`, optional `LMSTUDIO_API_KEY`) | `local-model` |
 | **Offline Deterministic** | `--provider local` | *(none)* | built-in planner |
 
 ### Useful Workflow Flags
@@ -90,7 +90,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 
 - **Allowed `style` archetypes:** `pastoral`, `forest`, `omen`, `adventure`, `battle`, `nocturne`, `triumph`, `epilogue`.
 - **Allowed `chords`:** `i`, `IV_dor`, `bVI`, `bVII`, `bIII`, `iv`, `V7`, `v`, `bII`, `II7`, `IMaj`, `vi`, `iii`, `VMaj`, `IVMaj`, `trit`.
-- **Ranges:** `symphony_size` in `[16, 200]` (or `"small"`, `"medium"`, `"large"`, `"x-large"`), `bpm` in `[40, 200]`, `bars` in `[2, 64]`, melody MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
+- **Ranges & Resource Bounds:** `symphony_size` in `[16, 200]` (or `"small"`, `"medium"`, `"large"`, `"x-large"`), `1..24` movements, `bpm` in `[40, 200]`, `bars` in `[2, 64]` (max `512` total bars), `rubato_ms` in `[0, 80]`, `transpose` in `[-24, 24]`, `dynamics` in `[1, 127]`, chords capped at `64` per movement, melody notes capped at `256` per movement with MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
 - **Concert Hall Tail Guarantee:** When the final movement has `bars >= 4`, `blueprint_compiler.py` automatically reserves the final bar for natural hall reverb decay to silence (`<= -55 dBFS`).
 
 ---

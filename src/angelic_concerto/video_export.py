@@ -51,6 +51,8 @@ MAX_VIDEO_DIM = 7680
 MAX_VIDEO_PIXELS = 7680 * 4320
 MAX_VIDEO_FPS = 120
 MAX_STRIP_WIDTH = 120000
+MAX_VIDEO_BARS = 2048
+MAX_ICON_DIM = 4096
 VALID_X264_PRESETS = {
     "ultrafast", "superfast", "veryfast", "faster", "fast",
     "medium", "slow", "slower", "veryslow",
@@ -323,7 +325,7 @@ def _extract_soundcraft_icon(tmp_dir: str, icon_path: Optional[str] = None) -> O
         try:
             subprocess.run(
                 ["sips", "-s", "format", "png", DEFAULT_SOUNDCRAFT_ICNS, "--out", out_png, "-Z", "96"],
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
             )
             if os.path.isfile(out_png):
                 return out_png
@@ -569,7 +571,7 @@ def compress_video_to_limit(
     ffprobe = shutil.which("ffprobe") or os.path.join(os.path.dirname(ff), "ffprobe")
     dur_raw = subprocess.check_output(
         [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", abs_src],
-        text=True,
+        text=True, timeout=30,
     ).strip()
     dur = max(0.5, float(dur_raw))
     target_bytes = max_size_mb * 1_000_000.0 * 0.92
@@ -609,14 +611,14 @@ def _supports_videotoolbox(ffmpeg_bin: str) -> bool:
     try:
         res = subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-encoders"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, check=False, timeout=15,
         )
         if "h264_videotoolbox" not in res.stdout:
             return False
         probe = subprocess.run(
             [ffmpeg_bin, "-f", "lavfi", "-i", "color=c=black:s=320x180:d=0.05", "-r", "30",
              "-c:v", "h264_videotoolbox", "-b:v", "1M", "-f", "null", os.devnull],
-            capture_output=True, check=False,
+            capture_output=True, check=False, timeout=15,
         )
         return probe.returncode == 0
     except Exception:
@@ -766,6 +768,8 @@ def export_score_video(
 
     # 1. Master audio telemetry + 48-band FFT
     m_info = sf.info(master_wav_path)
+    if m_info.frames <= 0:
+        raise ValueError(f"Master WAV file contains zero frames: {master_wav_path}")
     m_aud, _ = sf.read(master_wav_path, start=min(s_win0, max(0, m_info.frames - 1)), stop=min(m_info.frames, s_win0 + n_win_samp), dtype="float32")
     if m_aud.ndim == 1:
         m_aud = np.stack([m_aud, m_aud], axis=1)
@@ -875,12 +879,17 @@ def export_score_video(
         idx = max(0, bisect.bisect_right(seg_starts, sec) - 1)
         return float(segments[idx]["bpm"])
 
+    total_seg_bars = 0
     for seg_i, seg in enumerate(segments):
         bpm = float(seg["bpm"])
         if not math.isfinite(bpm) or bpm <= 0.0:
             raise ValueError(f"Invalid segment BPM in score: {bpm}")
+        nb = int(seg["num_bars"])
+        if nb < 0 or (total_seg_bars + nb) > MAX_VIDEO_BARS:
+            raise ValueError(f"Score exceeds maximum allowed bar count ({MAX_VIDEO_BARS}) for video export.")
+        total_seg_bars += nb
         bar_sec = 240.0 / bpm
-        for bi in range(int(seg["num_bars"])):
+        for bi in range(nb):
             t_bar = float(seg["start_sec"]) + bi * bar_sec
             if strip_t0 - 1.0 <= t_bar <= strip_t1 + 1.0:
                 x = int(round((t_bar - strip_t0) * PX_PER_SEC))
@@ -1038,12 +1047,17 @@ def export_score_video(
     ruler_img = Image.new("RGB", (strip_w, ruler_h), (20, 25, 36))
     rdraw = ImageDraw.Draw(ruler_img)
     rdraw.line([(0, 24), (strip_w, 24)], fill=(38, 47, 66), width=1)
+    total_seg_bars = 0
     for seg_i, seg in enumerate(segments):
         bpm = float(seg["bpm"])
         if not math.isfinite(bpm) or bpm <= 0.0:
             raise ValueError(f"Invalid segment BPM in score: {bpm}")
+        nb = int(seg["num_bars"])
+        if nb < 0 or (total_seg_bars + nb) > MAX_VIDEO_BARS:
+            raise ValueError(f"Score exceeds maximum allowed bar count ({MAX_VIDEO_BARS}) for video export.")
+        total_seg_bars += nb
         bar_sec = 240.0 / bpm
-        for bi in range(int(seg["num_bars"])):
+        for bi in range(nb):
             t_bar = float(seg["start_sec"]) + bi * bar_sec
             if strip_t0 - 2.0 <= t_bar <= strip_t1 + 2.0:
                 x = int(round((t_bar - strip_t0) * PX_PER_SEC))
@@ -1073,7 +1087,10 @@ def export_score_video(
             for cx, col in [(46, (255, 95, 86)), (68, (255, 189, 46)), (90, (39, 201, 63))]:
                 bdraw.ellipse([cx - 6, 97, cx + 6, 109], fill=col)
             if ic_png:
-                ic = Image.open(ic_png).convert("RGBA").resize((36, 36), Image.LANCZOS)
+                with Image.open(ic_png) as raw_ic:
+                    if raw_ic.width > MAX_ICON_DIM or raw_ic.height > MAX_ICON_DIM:
+                        raise ValueError(f"Icon image exceeds max dimensions ({MAX_ICON_DIM}px): {raw_ic.size}")
+                    ic = raw_ic.convert("RGBA").resize((36, 36), Image.LANCZOS)
                 bg_img.paste(ic, (112, 85), ic)
             bdraw.text((158, 88), "ArtCraft SoundCraft", fill=(242, 246, 255), font=fonts["brand"])
             bdraw.rounded_rectangle([814, 87, 1046, 119], radius=14, fill=(18, 42, 40), outline=(46, 198, 152), width=1)
@@ -1110,7 +1127,10 @@ def export_score_video(
             for cx, col in [(44, (255, 95, 86)), (66, (255, 189, 46)), (88, (39, 201, 63))]:
                 bdraw.ellipse([cx - 6, 35, cx + 6, 47], fill=col)
             if ic_png:
-                ic = Image.open(ic_png).convert("RGBA").resize((36, 36), Image.LANCZOS)
+                with Image.open(ic_png) as raw_ic:
+                    if raw_ic.width > MAX_ICON_DIM or raw_ic.height > MAX_ICON_DIM:
+                        raise ValueError(f"Icon image exceeds max dimensions ({MAX_ICON_DIM}px): {raw_ic.size}")
+                    ic = raw_ic.convert("RGBA").resize((36, 36), Image.LANCZOS)
                 bg_img.paste(ic, (110, 23), ic)
             bdraw.text((156, 25), "ArtCraft SoundCraft", fill=(244, 248, 255), font=fonts["brand"])
             bdraw.text((414, 33), title_clean[:36], fill=(142, 160, 192), font=fonts["session"])

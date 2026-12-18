@@ -12,12 +12,12 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
 
 ## Prerequisites
 
-1. Verify the native SFZ DSP engine is compiled (auto preference: **Rust > Go > C++20**):
+1. Verify the native SFZ DSP engine is compiled with hardened flags (auto preference: **Rust > Go > C++20**):
    ```bash
    bash engine/build_engine.sh                 # builds all available toolchains (Rust, Go, C++20)
    bash engine/build_engine.sh --backend rust  # or --backend go | --backend cpp | --backend all
    ```
-2. Verify the Sonatina Symphonic Orchestra (SSO) sample library is present (or download it):
+2. Verify the Sonatina Symphonic Orchestra (SSO) sample library is present (or download it at its verified pinned commit via atomic staging):
    ```bash
    bash scripts/setup_samples.sh
    ```
@@ -28,9 +28,9 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
    - Lock exact target duration (e.g., `240.000 s` or `420.000 s`) using `ConductorMap` with clean integer BPMs and expressive rubato per movement.
    - Choose target orchestra size via `--symphony-size` (`small=35`, `medium=65`, `large=100`, `x-large=200`, or any integer `16..200`).
    - Define harmonic modulations, key lifts (`+2`, `+4`), dynamic breathing drops (`6-8 dB` contrast between intimate solo interludes and tutti climaxes), and exact lead-instrument handoffs.
-   - Write a Python preset using `angelic_concerto.composer` and run:
+   - Write a Python preset inside `presets/` using `angelic_concerto.composer` and run (external scripts outside `presets/` require explicit `--allow-external-preset`):
      ```bash
-     angelic-concerto compose --preset <preset_or_script> --out output/score.json --symphony-size large
+     angelic-concerto compose --preset <bundled_preset_name> --out output/score.json --symphony-size large
      ```
 2. **Render Real Multi-Desk Orchestral Stems** *(activate `acoustic-hall-engineer`)*:
    - Render all stems in parallel across CPU cores via the compiled Rust, Go, or C++20 engine (auto prefers `Rust > Go > C++20`, override with `--backend rust|go|cpp` or `ANGELIC_ENGINE_BACKEND`) + 5-tier physical concert hall convolution:

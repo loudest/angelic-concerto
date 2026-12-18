@@ -38,6 +38,8 @@ def _db(x: float) -> float:
 def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = None) -> dict:
     """Analyze rendered master WAV for loudness proxy, peak, crest, phase correlation, 5-band PSD & tail silence."""
     data, sr = sf.read(wav_path, always_2d=True)
+    if sr <= 0 or len(data) == 0:
+        raise ValueError(f"WAV file has invalid sample rate or zero frames: {wav_path}")
     if data.shape[1] == 1:
         data = np.repeat(data, 2, axis=1)
     dur = len(data) / float(sr)
@@ -179,7 +181,10 @@ def analyze_stem_separation(
 
     wav_files = sorted(
         f for f in os.listdir(stem_dir)
-        if f.lower().endswith(".wav") and not f.startswith(".") and os.path.isfile(os.path.join(stem_dir, f))
+        if f.lower().endswith(".wav")
+        and not f.startswith(".")
+        and not os.path.islink(os.path.join(stem_dir, f))
+        and os.path.isfile(os.path.join(stem_dir, f))
     )
     if not wav_files:
         return {

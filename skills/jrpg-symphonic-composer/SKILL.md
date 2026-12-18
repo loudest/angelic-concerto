@@ -26,6 +26,9 @@ Guides the musical architecture of realistic symphonic suites in the tradition o
    - Always program explicit `CC1/CC11` swells (`track.swell(...)`) so notes bloom acoustically rather than playing as static blocks.
    - Include at least one intimate `6–8 dB` drop (e.g., solo Concert Grand Piano, Solo Cello, Cor Anglais, Harp) before the final key-lift apotheosis so the 200-person tutti climax hits with maximum emotional impact.
    - Audit every 8-bar phrase when revising instrumentation to guarantee no melody drops out unexpectedly.
+5. **Score Validation & Collision Audits (`composer.py` / `validator.py`)**:
+   - Use strict plain `.wav` stem filenames (`safe_stem_filename`, no directory separators or leading `-`), finite positive BPMs (`ConductorMap`), and valid desk counts (`1..16`).
+   - Run `validate_score_payload()` and `audit_score_collisions()` to verify register separation, zero legato/staccato same-section overlaps, and low verbatim phrase repetition.
 
 ## Reference Blueprint
 

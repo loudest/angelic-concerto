@@ -9,7 +9,7 @@ import subprocess
 import time
 from typing import Dict
 
-from .validator import safe_child_path, safe_stem_filename
+from .validator import MAX_SCORE_TOTAL_SAMPLES, safe_child_path, safe_stem_filename
 
 DEFAULT_SOUNDCRAFT_BIN = "/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft"
 DEFAULT_SOUNDCRAFT_APP = "/Applications/Artcraft/SoundCraft.app"
@@ -120,7 +120,7 @@ class SoundCraftClient:
             "method": "engine.execute",
             "params": {"command": command, "params": params or {}},
         }
-        self.s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        self.s.sendall((json.dumps(req, allow_nan=False) + "\n").encode("utf-8"))
         while b"\n" not in self.buf:
             chunk = self.s.recv(65536)
             if not chunk:
@@ -158,7 +158,7 @@ def launch_soundcraft_headless(soundcraft_bin: str = None):
     port = None
     deadline = time.time() + 30.0
     while time.time() < deadline:
-        line = proc.stdout.readline()
+        line = proc.stdout.readline(8192)
         if not line:
             if proc.poll() is not None:
                 raise RuntimeError(f"SoundCraft exited prematurely with code {proc.returncode}")
@@ -166,8 +166,10 @@ def launch_soundcraft_headless(soundcraft_bin: str = None):
             continue
         m = re.search(r"SOUNDCRAFT_CONTROL_PORT=(\d+)", line)
         if m:
-            port = int(m.group(1))
-            break
+            cand_port = int(m.group(1))
+            if 1 <= cand_port <= 65535:
+                port = cand_port
+                break
     if port is None:
         proc.terminate()
         raise RuntimeError("Timed out waiting for SOUNDCRAFT_CONTROL_PORT")
@@ -179,7 +181,12 @@ def open_session_in_soundcraft(session_path: str, app_path: str = DEFAULT_SOUNDC
     Launch ArtCraft SoundCraft GUI with a .scraft session cleanly on macOS.
     Always passes the session path via `--args` to avoid SoundCraft's winit AppleEvent error.
     """
-    subprocess.run(["open", "-n", "-a", app_path, "--args", os.path.abspath(session_path)], check=True)
+    if not isinstance(session_path, str) or "\x00" in session_path or not session_path.lower().endswith(".scraft"):
+        raise ValueError(f"Expected a .scraft session path, got: {session_path!r}")
+    abs_session = os.path.abspath(session_path)
+    if not os.path.exists(abs_session):
+        raise FileNotFoundError(f"SoundCraft session not found: {abs_session}")
+    subprocess.run(["open", "-n", "-a", os.path.abspath(app_path), "--args", abs_session], check=True)
 
 
 def encode_mp3(wav_path: str, mp3_path: str, metadata: dict = None, bitrate: str = "320k"):
@@ -235,6 +242,10 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
 
     sr = int(spec["sample_rate"])
     total_samples = int(spec["total_samples"])
+    if not (8000 <= sr <= 384000):
+        raise ValueError(f"Invalid sample_rate in score: {sr}")
+    if not (1 <= total_samples <= MAX_SCORE_TOTAL_SAMPLES):
+        raise ValueError(f"Invalid total_samples in score: {total_samples}")
     total_seconds = float(spec.get("total_seconds", total_samples / sr))
 
     def sec_samp(sec):

@@ -1428,6 +1428,160 @@ class TestAngelicConcertoHarness(unittest.TestCase):
                 )
                 self.assertTrue(np.isfinite(out).all(), f"Non-finite audio from backend={be}")
 
+    def test_security_http_redirect_and_lmstudio_key_isolation(self):
+        """Verify LLM opener blocks redirects/file URLs, rejects NaN JSON, and isolates LM Studio keys."""
+        import urllib.error
+        import urllib.request
+        from angelic_concerto.agent import LLMClient, _NoRedirectHandler, _build_safe_opener
+
+        # 1. Opener excludes file:// and ftp:// handlers, and HTTP handler unless loopback is allowed
+        opener_remote = _build_safe_opener(allow_http_loopback=False)
+        handler_types_remote = {type(h) for h in opener_remote.handlers}
+        self.assertIn(urllib.request.HTTPSHandler, handler_types_remote)
+        self.assertIn(_NoRedirectHandler, handler_types_remote)
+        self.assertNotIn(urllib.request.HTTPHandler, handler_types_remote)
+        self.assertNotIn(urllib.request.FileHandler, handler_types_remote)
+        self.assertNotIn(urllib.request.FTPHandler, handler_types_remote)
+
+        opener_loopback = _build_safe_opener(allow_http_loopback=True)
+        handler_types_loopback = {type(h) for h in opener_loopback.handlers}
+        self.assertIn(urllib.request.HTTPHandler, handler_types_loopback)
+        self.assertNotIn(urllib.request.FileHandler, handler_types_loopback)
+
+        # 2. _NoRedirectHandler rejects 302 redirects
+        req = urllib.request.Request("https://api.openai.com/v1/chat/completions")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            _NoRedirectHandler().redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/")
+        self.assertEqual(ctx.exception.code, 302)
+
+        # 3. _http_post_json rejects NaN payloads via allow_nan=False
+        client_oai = LLMClient(provider="openai", model="gpt-4.1")
+        with self.assertRaises(ValueError):
+            client_oai._http_post_json("https://api.openai.com/v1/chat/completions", {"temp": float("nan")}, {})
+
+        # 4. LM Studio must never transmit OPENAI_API_KEY
+        captured = {}
+
+        def fake_post(self_client, url, payload, headers, *, allow_http_loopback=False):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["allow_http_loopback"] = allow_http_loopback
+            return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+        env_leak_test = {"OPENAI_API_KEY": "sk-secret-prod-openai-key"}
+        with mock.patch.dict(os.environ, env_leak_test, clear=False), \
+             mock.patch.object(LLMClient, "_http_post_json", fake_post):
+            os.environ.pop("LMSTUDIO_API_KEY", None)
+            lms_client = LLMClient(provider="lmstudio", model="local-model")
+            res = lms_client.complete_json("sys", "user")
+            self.assertEqual(res, {"ok": True})
+            self.assertTrue(captured["allow_http_loopback"])
+            self.assertEqual(captured["headers"].get("Authorization"), "Bearer lm-studio")
+            self.assertNotIn("sk-secret-prod-openai-key", captured["headers"].get("Authorization", ""))
+
+            os.environ["LMSTUDIO_API_KEY"] = "local-token-123"
+            lms_client.complete_json("sys", "user")
+            self.assertEqual(captured["headers"].get("Authorization"), "Bearer local-token-123")
+
+    def test_security_cc_sanitization_sfz_opcodes_sheet_and_qc_guards(self):
+        """Verify CC NaN sanitization, SFZ opcode/region bounds, sheet layout/bar caps, SoundCraft & QC guards."""
+        from angelic_concerto.renderer import MAX_SFZ_FILES_PER_TRACK, build_cc_curve
+        from angelic_concerto.sfz_parser import MAX_SFZ_REGIONS
+        from angelic_concerto.sheet_music import MAX_TOTAL_BARS
+        from angelic_concerto.soundcraft_bridge import open_session_in_soundcraft
+
+        # 1. build_cc_curve sanitizes NaN/Inf points and non-finite defaults
+        curve = build_cc_curve([[0, float("nan")], [64, float("inf")], [128, 100.0]], 256, default_val=float("nan"))
+        self.assertTrue(np.isfinite(curve).all())
+        self.assertTrue(np.all((curve >= 0.0) & (curve <= 127.0)))
+        curve_all_nan = build_cc_curve([[0, float("nan")]], 256, default_val=float("nan"))
+        self.assertTrue(np.isfinite(curve_all_nan).all())
+        self.assertTrue(np.allclose(curve_all_nan, 96.0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2. SFZ malformed NaN/Inf/overflow opcodes sanitize safely + region cap enforced
+            wav_ok = os.path.join(tmp, "ok.wav")
+            sf.write(wav_ok, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="PCM_16")
+            weird_sfz = os.path.join(tmp, "weird.sfz")
+            with open(weird_sfz, "w", encoding="utf-8") as f:
+                f.write(
+                    "<region> sample=ok.wav volume=nan pan=inf offset=99999999999999999 "
+                    "ampeg_attack=inf ampeg_release=notanumber cutoff=nan\n"
+                )
+            regs, _ = parse_sfz(weird_sfz, allowed_root=tmp)
+            self.assertEqual(len(regs), 1)
+            self.assertTrue(math.isfinite(regs[0]["volume_db"]))
+            self.assertTrue(math.isfinite(regs[0]["pan"]))
+            self.assertTrue(math.isfinite(regs[0]["ampeg_attack"]))
+            self.assertTrue(math.isfinite(regs[0]["ampeg_release"]))
+            self.assertTrue(math.isfinite(regs[0]["cutoff_hz"]))
+            self.assertLessEqual(regs[0]["offset"], 48000 * 600)
+
+            many_sfz = os.path.join(tmp, "too_many_regions.sfz")
+            with open(many_sfz, "w", encoding="utf-8") as f:
+                for _ in range(MAX_SFZ_REGIONS + 5):
+                    f.write("<region> sample=ok.wav\n")
+            with self.assertRaises(ValueError):
+                parse_sfz(many_sfz, allowed_root=tmp)
+
+            # 3. Renderer rejects non-finite track DSP params and excessive sfz_files
+            irs = build_concert_hall_irs(48000)
+            with self.assertRaises(ValueError):
+                render_one_track(
+                    {"filename": "ok.wav", "sfz_files": ["weird.sfz"] * (MAX_SFZ_FILES_PER_TRACK + 1), "notes": [[0, 4800, 69, 100]]},
+                    48000, 48000, tmp, irs, tmp,
+                )
+            with self.assertRaises(ValueError):
+                render_one_track(
+                    {"filename": "ok.wav", "sfz_files": ["weird.sfz"], "pan": float("nan"), "notes": [[0, 4800, 69, 100]]},
+                    48000, 48000, tmp, irs, tmp,
+                )
+
+            # 4. Sheet music rejects invalid layout names and excessive total bar counts
+            score_p = os.path.join(tmp, "score.json")
+            self._make_sample_orchestral_score(score_p)
+            with self.assertRaises(ValueError):
+                export_musicxml(score_p, os.path.join(tmp, "bad.musicxml"), layout="malicious")
+            with self.assertRaises(ValueError):
+                export_sheet_pdf(score_p, os.path.join(tmp, "bad.pdf"), layout="malicious")
+            with self.assertRaises(ValueError):
+                export_sheet_music(score_p, tmp, pdf_layout="malicious")
+
+            huge_bars_score = os.path.join(tmp, "huge_bars.json")
+            with open(huge_bars_score, "w", encoding="utf-8") as f:
+                json.dump({
+                    "title": "Huge",
+                    "sample_rate": 48000,
+                    "total_samples": 48000 * 60,
+                    "segments": [{"name": "M1", "start_bar": 0, "num_bars": MAX_TOTAL_BARS + 10, "bpm": 120.0, "start_sec": 0.0}],
+                    "tracks": [],
+                }, f)
+            with self.assertRaises(ValueError):
+                export_musicxml(huge_bars_score, os.path.join(tmp, "huge.musicxml"), layout="piano")
+
+            # 5. SoundCraft GUI launcher rejects non-.scraft paths and missing files
+            with self.assertRaises(ValueError):
+                open_session_in_soundcraft(os.path.join(tmp, "not_a_session.txt"))
+            with self.assertRaises(FileNotFoundError):
+                open_session_in_soundcraft(os.path.join(tmp, "missing.scraft"))
+
+            # 6. QC rejects empty WAV and ignores symlinked WAVs during stem separation analysis
+            empty_wav = os.path.join(tmp, "empty.wav")
+            sf.write(empty_wav, np.zeros((0, 2), dtype=np.float32), 48000, subtype="PCM_16")
+            with self.assertRaises(ValueError):
+                analyze_master(empty_wav)
+
+            stem_dir = os.path.join(tmp, "qc_stems")
+            os.makedirs(stem_dir, exist_ok=True)
+            real_stem = os.path.join(stem_dir, "01_real.wav")
+            t_arr = np.arange(48000, dtype=np.float32) / 48000.0
+            sig = (0.2 * np.sin(2.0 * math.pi * 440.0 * t_arr)).astype(np.float32)
+            sf.write(real_stem, np.stack([sig, sig], axis=1), 48000, subtype="PCM_16")
+            os.symlink(real_stem, os.path.join(stem_dir, "02_symlink.wav"))
+            sep_rep = analyze_stem_separation(stem_dir)
+            self.assertEqual(sep_rep["stem_count"], 1)
+            self.assertEqual(sep_rep["stems"][0]["filename"], "01_real.wav")
+
 
 if __name__ == "__main__":
     unittest.main()
