@@ -17,9 +17,10 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
    bash engine/build_engine.sh                 # builds all available toolchains (Rust, Go, C++20)
    bash engine/build_engine.sh --backend rust  # or --backend go | --backend cpp | --backend all
    ```
-2. Verify the Sonatina Symphonic Orchestra (SSO) sample library is present (or download it at its verified pinned commit via atomic staging):
+2. Verify the Sonatina Symphonic Orchestra (SSO) sample library is present (or download it at its verified pinned commit via atomic staging; override path with `ANGELIC_SSO_DIR` or `--sso-dir`):
    ```bash
    bash scripts/setup_samples.sh
+   # or: angelic-concerto setup-sso --dir samples/sso
    ```
 
 ## Autonomous 6-Stage Production Workflow
@@ -49,7 +50,7 @@ Drives the full **Angelic Concerto** pipeline from compositional concept to veri
      ```bash
      angelic-concerto qc --wav output/master_48k24b.wav --score output/score.json --png output/master_qc.png
      ```
-   - Confirm: exact duration, `0` clips, `true_peak_db <= -1.0 dBTP`, `-13.5 <= lufs <= -11.5`, positive stereo correlation (`+0.30` to `+0.75`), clear movement dynamic range, and silent tail (`<= -60 dBFS`).
+   - Confirm: exact duration, `0` clips (`>= 0.999`), `true_peak_db <= -1.0 dBTP`, loudness in target `-13.5..-11.5 LUFS` (automated gate band `-16.5..-10.5 LUFS`), positive stereo correlation (`>= +0.15`, target `+0.20..+0.75`), clear movement dynamic range (`crest >= 9.5 dB`), and silent final `0.2 s` tail (`<= -55.0 dBFS`, target `<= -60 dBFS`).
    - If any movement feels muddy, harsh, or unbalanced, adjust faders/EQ and re-run `mix` (delete overwritten stem files from `Audio Files/` if any stem was re-rendered!).
 5. **Export Sheet Music & Live-Score Video (Optional)** *(activate `sheet-music-and-video-export`)*:
    - Export engraved orchestral or piano sheet music (`.musicxml`, `.mxl`, custom-page `.pdf`, `.mid`) via `angelic-concerto sheet` and synchronized Live-Score + SoundCraft MP4 videos (portrait Reels, landscape, or any custom `--dimensions WxH` with `--max-size-mb`) via `angelic-concerto video`.

@@ -11,8 +11,8 @@
 ## Highlights
 
 - **Autonomous AI Maestro Agent:** Plans multi-movement symphonies from natural-language prompts via Gemini, OpenAI, Anthropic, local LM Studio, or offline mode, compiles safely with zero `exec()`, and auto-polishes failing mastering gates ([Maestro Agent Guide](docs/MAESTRO_AGENT.md)).
-- **Real Studio-Recorded Samples:** Uses multi-articulation **Sonatina Symphonic Orchestra (SSO)** SFZ/WAV recordings (`3,827` stereo files across Legato, Staccato, Tremolo, Pizzicato, Soloists, 4-layer Grand Piano, 5-rank Pipe Organ, Opera Choirs, and Timpani).
-- **Native Multi-Desk DSP Engines (`Rust > Go > C++20`):** Three ABI-identical zero-dependency backends scaling studio samples to `16-200` musicians with multi-desk divisi layering, cubic resampling, Hann sustain looping, and dynamic `CC1/CC11` filtering ([Native Engines](docs/NATIVE_ENGINES.md), [Orchestration Guide](docs/ORCHESTRATION_GUIDE.md)).
+- **Real Studio-Recorded Samples:** Uses multi-articulation **Sonatina Symphonic Orchestra (SSO)** SFZ/WAV/FLAC recordings (`3,062` stereo audio files across `747` SFZ instruments: Legato, Staccato, Tremolo, Pizzicato, Soloists, 5-velocity-layer Grand Piano, 5-rank Pipe Organ, Opera Choirs, and Timpani).
+- **Native Multi-Desk DSP Engines (`Rust > Go > C++20`):** Three ABI-identical zero-dependency backends scaling studio samples to `16-200` musicians with multi-desk divisi layering, Catmull-Rom cubic resampling, equal-power sine/cosine sustain looping, and dynamic `CC1/CC11` filtering ([Native Engines](docs/NATIVE_ENGINES.md), [Orchestration Guide](docs/ORCHESTRATION_GUIDE.md)).
 - **Physical 5-Tier Hall Acoustics & SoundCraft Mastering:** Applies stage-depth early-reflection convolution before building a multi-bus console and 5-stage true-peak-safe master (`<= -1.0 dBTP`) in headless **ArtCraft SoundCraft** ([SoundCraft Automation](docs/SOUNDCRAFT_AUTOMATION.md)).
 - **Engraved Sheet Music & Live-Score Video:** Exports MusicXML 4.0, `.mxl`, custom-page vector `.pdf`, `.mid`, and synchronized Live-Score + SoundCraft MP4 videos at any pixel resolution ([Sheet Music & Video](docs/SHEET_MUSIC_AND_VIDEO.md)).
 - **Plugin Agent, Skills & Defense-in-Depth Security:** Ships as a drop-in plugin with the `angelic-maestro` agent, 6 modular skills, preset sandboxing, path/SFZ confinement, and hardened FFI/HTTP hygiene ([Skills & Plugins](docs/SKILLS_AND_PLUGINS.md), [Security Policy](SECURITY.md)).
@@ -41,6 +41,8 @@ flowchart LR
 ---
 
 ## Quickstart
+
+**Prerequisites:** Python `>= 3.9`, at least one native toolchain (`cargo`/Rust, `go`, or `clang++`/`g++`), `ffmpeg` + `ffprobe` (for MP3 and MP4 export), and **ArtCraft SoundCraft `0.21+`** on macOS (required only for `mix`; `compose`, `render`, `sheet`, `qc`, `video`, and `agent --skip-mix` work without SoundCraft).
 
 ### 1. Clone, Build Engine & Install
 ```bash

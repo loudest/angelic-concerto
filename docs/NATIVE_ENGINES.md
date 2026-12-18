@@ -1,6 +1,6 @@
 # Native SFZ DSP Engines (Rust, Go, and C++20)
 
-Angelic Concerto ships three zero-dependency, ABI-identical native multi-desk SFZ DSP backends that share the exact same `ctypes` C interface (`render_sfz_track`) and DSP mathematics (Catmull-Rom cubic resampling, equal-power Hann crossfade looping, velocity/CC1 crossfading, deterministic per-note micro-variation, multi-desk phase decorrelation, dynamic 1/2-pole brightness filtering, and delayed vibrato bloom).
+Angelic Concerto ships three zero-dependency, ABI-identical native multi-desk SFZ DSP backends that share the exact same `ctypes` C interface (`render_sfz_track`) and DSP mathematics (Catmull-Rom cubic resampling, equal-power sine/cosine crossfade looping, velocity/CC1 crossfading, deterministic per-note micro-variation, multi-desk phase decorrelation, dynamic 1/2-pole brightness filtering, and delayed vibrato bloom).
 
 ---
 

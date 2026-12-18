@@ -247,6 +247,36 @@ BUS_STRIP_ALL = [
 ]
 
 
+def _resolve_console_bus(track: Dict[str, Any], bus_energy: Dict[str, np.ndarray]) -> Optional[str]:
+    """Map a score track's bus (including custom preset bus names) to a console meter strip."""
+    bname = str(track.get("bus", "High Strings Bus"))
+    if bname in bus_energy:
+        return bname
+    b_low = bname.lower()
+    f_low = str(track.get("filename", "")).lower()
+    if "choir" in b_low or "choir" in f_low or "organ" in f_low:
+        cand = "Organ Choir Bus"
+    elif "piano" in f_low:
+        cand = "Solo Piano Bus"
+    elif any(k in f_low for k in ("harp", "celesta", "marimba", "vibraphone", "conga", "chime")):
+        cand = "Mana Magic Bus"
+    elif "keys" in b_low or "piano" in b_low:
+        cand = "Solo Piano Bus"
+    elif "low" in b_low and "string" in b_low:
+        cand = "Low Strings Bus"
+    elif "string" in b_low:
+        cand = "High Strings Bus"
+    elif "wind" in b_low:
+        cand = "Woodwinds Bus"
+    elif "brass" in b_low:
+        cand = "Grand Brass Bus"
+    elif "perc" in b_low:
+        cand = "Percussion Bus"
+    else:
+        return None
+    return cand if cand in bus_energy else None
+
+
 def _sanitize_text(text: str) -> str:
     """Replace em dashes cleanly with simple hyphens."""
     return (text or "").replace("\u2014", " - ").replace("  -  ", " - ")
@@ -829,8 +859,8 @@ def export_score_video(
     bus_strip = BUS_STRIP_ALL[1:] if is_port else BUS_STRIP_ALL
     bus_energy = {b[1]: np.zeros(total_frames, dtype=np.float32) for b in bus_strip if b[1] != "__MASTER__"}
     for t in spec.get("tracks", []):
-        bname = t.get("bus", "High Strings Bus")
-        if bname not in bus_energy:
+        bname = _resolve_console_bus(t, bus_energy)
+        if bname is None:
             continue
         p = safe_child_path(stem_dir, safe_stem_filename(t["filename"]), allow_abs_within_base=False)
         if not os.path.isfile(p):

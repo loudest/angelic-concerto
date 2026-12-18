@@ -38,10 +38,10 @@ Angelic Concerto processes untrusted or semi-trusted inputs across five boundari
   - Model identifiers are validated against `_MODEL_NAME_RE` (`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`).
   - HTTP responses are capped at `MAX_HTTP_RESPONSE_BYTES` (4 MiB), and JSON serialization uses `allow_nan=False`.
 - **SoundCraft Localhost RPC & Cache Hygiene (`soundcraft_bridge.py`)**:
-  - Control port parsing is bounded (`readline(8192)`, port validated in `1..65535`); JSON-RPC responses are capped at 16 MiB (`MAX_RPC_RESPONSE_BYTES`) and serialized with `allow_nan=False`.
+  - Control port parsing is bounded (`readline(8192)`, port validated in `1..65535`); JSON-RPC responses are capped at 16 MiB (`MAX_RPC_LINE_BYTES`) and serialized with `allow_nan=False`.
   - `_clear_cached_session_audio_files()` refuses symlinked `Audio Files/` directories and deletes only regular `.wav` files (never recursing or following symlinks).
   - `open_session_in_soundcraft()` validates the `.scraft` extension and target existence before invoking macOS `open`.
-  - `encode_mp3()` passes absolute paths, validates bitrates (`^[0-9]{2,3}k$`), and restricts FFmpeg ID3 tags to an explicit allowlist.
+  - `encode_mp3()` passes absolute paths, validates bitrates (`^[0-9]{2,3}k$`), and restricts FFmpeg ID3 tags to an explicit 9-key allowlist (`ALLOWED_MP3_METADATA_KEYS`).
 
 ### 5. Export, Visualization & Supply-Chain Hardening
 - **Sheet Music & `.mxl` Safety (`sheet_music.py`)**: `META-INF/container.xml` is serialized via `xml.etree.ElementTree` (preventing XML attribute injection), prefixes are sanitized with `sanitize_filename_prefix()`, layout parameters are checked against `VALID_SHEET_LAYOUTS`, and total bar counts are capped at `MAX_TOTAL_BARS=2048`.

@@ -3,7 +3,7 @@
 Angelic Concerto decouples **musical intelligence**, **N-size orchestral scaling**, **real-time-quality offline DSP**, **3D room acoustics**, **DAW mixing/mastering**, **objective audio verification**, and **sheet music / live-score video publishing** into six reproducible stages.
 
 ## Stage 1: Expressive Score Composition & N-Size Scaling (`composer.py`, `blueprint_compiler.py`, `symphony_size.py`)
-- **`ConductorMap`** maps musical beats to exact 48 kHz sample offsets across multi-tempo movements while injecting organic sinusoidal phrase rubato (`±4-26 ms`) that always resolves cleanly at bar boundaries.
+- **`ConductorMap`** maps musical beats to exact 48 kHz sample offsets across multi-tempo movements while injecting organic multi-scale phrase rubato (`±4-26 ms`) that stays strictly monotonic and always resolves to `0.000 s` at movement boundaries.
 - **`OrchTrack`** enforces real instrument pitch compasses (`key_range`), humanizes onset timing and velocity, and writes continuous `CC1` (dynamics/timbre) and `CC11` (expression) swell curves.
 - **`symphony_size.py`** scales any blueprint or compiled score to an exact `N`-musician orchestra (`16` minimum 4-family chamber symphony to `200` maximum grand symphony; presets `small=35`, `medium=65`, `large=100`, `x-large=200`), Hamilton-apportioning section rosters and smoothly adjusting multi-desk counts, stereo spread, intonation detune, timing jitter, hall wetness, and chamber instrumentation.
 - Output is a portable, inspectable JSON score (`score.json`) specifying tracks, SFZ mappings, symphony roster profile, acoustic tier assignments, mixer bus routing, EQ strips, key changes, and cue markers.
@@ -15,7 +15,7 @@ Angelic Concerto decouples **musical intelligence**, **N-size orchestral scaling
   - Exposes uniform backend introspection (`engine_backend_id`, `engine_backend_name`, plus `engine_cpp_standard` on C++20) and passes automated 3-way Rust vs Go vs C++20 audio parity checks (`max_diff < 1e-4`, `rms_diff < 1e-5`).
   - Expands each note into `desks` independent acoustic voices with subtle spread in stage pan, onset timing, detune cents, and delayed vibrato bloom.
   - Uses 4-point Catmull-Rom cubic interpolation for artifact-free resampling (`44.1 kHz -> 48 kHz`) and pitch shifting.
-  - Applies equal-power Hann crossfade looping (`3072` samples) so sustained chords hold indefinitely without clicks.
+  - Applies equal-power sine/cosine crossfade looping (`3072` samples) so sustained chords hold indefinitely without clicks.
   - Shapes every voice through a live 1-pole / 2-pole dynamic acoustic low-pass filter controlled by `CC1`, `CC11`, velocity, and pitch keytracking.
 
 ## Stage 3: 5-Tier Physical Concert Hall Acoustics (`acoustics.py`)
@@ -35,15 +35,21 @@ Angelic Concerto decouples **musical intelligence**, **N-size orchestral scaling
 ## Stage-by-Stage CLI Commands
 Run any individual stage directly instead of `angelic-concerto run`:
 ```bash
+angelic-concerto setup-sso --dir samples/sso
 angelic-concerto compose --preset aeterna_fantasia_ff200 --out output/score.json --symphony-size large
 angelic-concerto sheet   --score output/score.json --out-dir output/sheet_music --formats musicxml mxl pdf mid
-angelic-concerto render  --score output/score.json --out-dir output/stems --workers 8 --backend rust  # auto prefers rust > go > cpp
-angelic-concerto mix     --score output/score.json --stems output/stems \
+angelic-concerto render  --score output/score.json --out-dir output/stems --sso-dir "samples/sso/Sonatina Symphonic Orchestra" --workers 8 --backend rust
+angelic-concerto mix     --score output/score.json --stems output/stems --soundcraft-bin /Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft \
                          --session output/master.scraft --wav output/master_48k24b.wav --mp3 output/master_320k.mp3
 angelic-concerto qc      --wav output/master_48k24b.wav --score output/score.json --png output/master_qc.png
 angelic-concerto video   --score output/score.json --stems output/stems --wav output/master_48k24b.wav \
-                         --out output/live_score_1080p.mp4 --dimensions 1920x1080 --fps 30
+                         --out output/live_score_1080p.mp4 --dimensions 1920x1080 --fps 30 --icon /path/to/icon.png
 ```
+
+### Environment Variables
+- `ANGELIC_SSO_DIR`: Default path to `Sonatina Symphonic Orchestra` (overridden by `--sso-dir`).
+- `ANGELIC_ENGINE_BACKEND`: Default native backend (`auto`, `rust`, `go`, `cpp`; overridden by `--backend`).
+- `ANGELIC_SOUNDCRAFT_BIN`: Default ArtCraft SoundCraft executable path (overridden by `--soundcraft-bin`).
 
 ## Defense-in-Depth & Security Architecture
 - See [`SECURITY.md`](../SECURITY.md) for the complete threat model and security control matrix covering bundled-only preset sandboxing (`--allow-external-preset`), canonical path confinement, SFZ/RIFF hardening, native FFI validation, HTTPS-only/no-redirect LLM clients (`x-goog-api-key` + isolated `LMSTUDIO_API_KEY`), and pinned-commit SSO sample verification.

@@ -285,7 +285,7 @@ def parse_sfz(sfz_path: str, extra_gain_db: float = 0.0, allowed_root: str = Non
     for r in raw_regions:
         if "release" in r.get("trigger", "attack").lower():
             continue
-        if "locc64" in r and float(r["locc64"]) > 0:
+        if "locc64" in r and _safe_sfz_float(r["locc64"], 0.0, 0.0, 127.0) > 0.0:
             continue
 
         samp_rel = r["sample"].replace("\\", "/")

@@ -31,7 +31,7 @@ Transforms individual studio SFZ recordings into a cohesive, photorealistic 200-
 3. **SFZ Gotchas to Prevent Artifacts**:
    - Always skip `trigger=release*` and `locc64 > 0` pedal-resonance groups in `parse_sfz`.
    - Never stack two instruments with overlapping key ranges unless intended (e.g., Cathedral Pipe Organ stops stack intentionally; never stack `Chimes.sfz` with `Cymbals & Tamtam.sfz` on `48..60`).
-   - Enable `auto_sustain_loop=True` for unlooped SSO sustain strings (`1st/2nd Violins, Violas, Celli, Basses, Solo Violin/Cello`) so long 6–12 second chords loop seamlessly via equal-power Hann crossfading.
+   - Enable `auto_sustain_loop=True` for unlooped SSO sustain strings (`1st/2nd Violins, Violas, Celli, Basses, Solo Violin/Cello`) so long 6-12 second chords loop seamlessly via equal-power sine/cosine crossfading.
    - Keep `release_override=0.85..0.95` on Grand Piano & Pipe Organ and `attack_override=0.055`, `release_override=0.36`, `offset_override=55000` on Staccato Choir shouts.
 4. **SFZ Parser & Native FFI Security Invariants**:
    - `parse_sfz(..., allowed_root=sso_dir)` confines all `#include` and `sample=` paths canonically inside the sample library root, expands `#define` macros in a single pass (caps: depth `12`, defines `256`, lines `100,000`, includes `256`, regions `8,192`), sanitizes non-finite/out-of-range numeric opcodes (`_safe_sfz_float`/`_safe_sfz_int32`), caps RIFF `smpl` reads to 60 bytes, validates WAV frame counts against `MAX_SAMPLE_FRAMES`, and enforces a thread-safe 1 GiB LRU sample cache.

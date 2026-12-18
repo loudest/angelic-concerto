@@ -21,7 +21,7 @@ Guides the musical architecture of realistic symphonic suites in the tradition o
    - **Final Fantasy Grand Epic:** Cascading `add9` Crystal Prelude harp/celesta openings, ominous Phrygian `bII` & tritone brass stabs, staccato Latin opera choir shouts, heart-wrenching solo cello/violin interludes, and double key lifts (`Dm -> Em -> F#m -> D Major`).
 3. **True Articulation Splitting (Never Use One Patch for Everything)**:
    - Pair **Legato/Sustain** strings (`1st/2nd Violins, Violas, Celli, Basses Sustain`) for soaring themes with **2× Round-Robin Staccato** strings for crisp rhythmic bow-bite ostinatos, plus **Pizzicato** and **Tremolo** on dedicated stems.
-   - Respect exact SSO playable ranges (`fit_pitch` / `key_range`): Violins `55..96`, Violas `48..84`, Cellos `36..73`, Contrabasses `24..60`, Horns `40..77`, Trumpets `52..88`, Male Choir `43..66`, Female Choir `67..84`, Timpani Hits `36..48` / Rolls `60..72` / Crescendo Rolls `84..96`.
+   - Respect exact SSO playable ranges (`OrchTrack.fit_pitch()` / `key_range`): Violins `55..96`, Violas `48..84`, Cellos `36..73`, Contrabasses `24..60`, Horns `40..77`, Trumpets `52..88`, Male Choir `43..66`, Female Choir `67..84`, Timpani Hits `36..48` / Rolls `60..72` / Crescendo Rolls `84..96`.
 4. **Dynamic Contrast & Melodic Continuity**:
    - Always program explicit `CC1/CC11` swells (`track.swell(...)`) so notes bloom acoustically rather than playing as static blocks.
    - Include at least one intimate `6–8 dB` drop (e.g., solo Concert Grand Piano, Solo Cello, Cor Anglais, Harp) before the final key-lift apotheosis so the 200-person tutti climax hits with maximum emotional impact.

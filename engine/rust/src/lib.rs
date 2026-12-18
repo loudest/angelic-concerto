@@ -3,8 +3,8 @@
 //!
 //! Zero-dependency, memory-safe Rust drop-in backend matching the exact C ABI and DSP
 //! mathematics of `engine/orchestra_engine.cpp`:
-//!   - Catmull-Rom 4-point cubic resampling (zero-aliasing pitch shifting & 44.1k -> 48k conversion)
-//!   - Equal-power Hann crossfade looping (honors SFZ loop points, WAV RIFF smpl chunks, & auto-sustain)
+//!   - Catmull-Rom 4-point cubic resampling (low-aliasing pitch shifting & 44.1k -> 48k conversion)
+//!   - Equal-power sine/cosine crossfade looping (honors SFZ loop points, WAV RIFF smpl chunks, & auto-sustain)
 //!   - Full SFZ velocity & live CC1 dynamics crossfading (xfin/xfout lovel & locc1) + round-robin cycling
 //!   - Deterministic anti-machine-gun per-note micro-variation (velocity-coupled attack bloom,
 //!     per-note brightness/cutoff variance, bow/breath transient realism, & multi-desk phase decorrelation)
@@ -200,7 +200,7 @@ fn calc_xf(val: f32, in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32) -> f32 {
 
 static BACKEND_NAME: &[u8] = b"rust\0";
 
-/// Returns 2 to identify the native Rust backend (1 = C++20, 2 = Rust).
+/// Returns 2 to identify the native Rust backend (1 = C++20, 2 = Rust, 3 = Go).
 #[no_mangle]
 pub extern "C" fn engine_backend_id() -> i32 {
     2
@@ -564,8 +564,13 @@ fn render_sfz_track_safe(
                 }
 
                 if do_loop && pos.is_finite() && pos >= (l_end as f64) {
-                    let loop_len = (l_end - l_start) as f64;
-                    pos = (l_start as f64) + ((pos - (l_start as f64)) % loop_len);
+                    let wrap_start = (l_start + xfade_len) as f64;
+                    let loop_len = (l_end - (l_start + xfade_len)) as f64;
+                    if loop_len > 1.0f64 {
+                        pos = wrap_start + ((pos - wrap_start) % loop_len);
+                    } else {
+                        pos = (l_start as f64) + ((pos - (l_start as f64)) % ((l_end - l_start) as f64));
+                    }
                 }
                 if !pos.is_finite() || pos >= ((sb.num_frames - 2) as f64) || pos < 0.0f64 {
                     break;

@@ -2,8 +2,8 @@
 // Angelic Concerto - Native C++20 Multi-Desk Symphonic SFZ DSP Engine (48 kHz Stereo Float32)
 //
 // Features:
-//   - Catmull-Rom 4-point cubic resampling (zero-aliasing pitch shifting & 44.1k -> 48k conversion)
-//   - Equal-power Hann crossfade looping (honors SFZ loop points, WAV RIFF smpl chunks, & auto-sustain)
+//   - Catmull-Rom 4-point cubic resampling (low-aliasing pitch shifting & 44.1k -> 48k conversion)
+//   - Equal-power sine/cosine crossfade looping (honors SFZ loop points, WAV RIFF smpl chunks, & auto-sustain)
 //   - Full SFZ velocity & live CC1 dynamics crossfading (xfin/xfout lovel & locc1) + round-robin cycling
 //   - Deterministic anti-machine-gun per-note micro-variation (velocity-coupled attack bloom,
 //     per-note brightness/cutoff variance, bow/breath transient realism, & multi-desk phase decorrelation)
@@ -470,8 +470,13 @@ void render_sfz_track(
                 }
 
                 if (do_loop && std::isfinite(pos) && pos >= static_cast<double>(l_end)) {
-                    const double loop_len = static_cast<double>(l_end - l_start);
-                    pos = static_cast<double>(l_start) + std::fmod(pos - static_cast<double>(l_start), loop_len);
+                    const double wrap_start = static_cast<double>(l_start + xfade_len);
+                    const double loop_len = static_cast<double>(l_end - (l_start + xfade_len));
+                    if (loop_len > 1.0) {
+                        pos = wrap_start + std::fmod(pos - wrap_start, loop_len);
+                    } else {
+                        pos = static_cast<double>(l_start) + std::fmod(pos - static_cast<double>(l_start), static_cast<double>(l_end - l_start));
+                    }
                 }
                 if (!std::isfinite(pos) || pos >= static_cast<double>(sb.num_frames - 2) || pos < 0.0) [[unlikely]] {
                     break;

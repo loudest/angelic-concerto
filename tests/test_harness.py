@@ -359,7 +359,7 @@ class TestAngelicConcertoHarness(unittest.TestCase):
         self.assertLess(deltas2.get("Organ Choir Bus", 0.0), 0.0)
 
     def test_maestro_agent_local_plan_only_and_skill_loading(self):
-        """Verify AngelicMaestroAgent loads all 5 skills + rules and completes deterministic plan-only run."""
+        """Verify AngelicMaestroAgent loads all 6 skills + rules and completes deterministic plan-only run."""
         ctx = load_skill_context()
         for expected in (
             "Core Rules",
@@ -455,7 +455,7 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "MAESTRO_NOTES.md")))
 
     def test_plugin_and_agent_bundle_metadata(self):
-        """Verify plugin.json, native agent markdown, SVG logo, and all 5 skill files are valid."""
+        """Verify plugin.json, native agent markdown, SVG logo, and all 6 skill files are valid."""
         repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         with open(os.path.join(repo_root, "plugin.json")) as f:
             manifest = json.load(f)
@@ -1581,6 +1581,257 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             sep_rep = analyze_stem_separation(stem_dir)
             self.assertEqual(sep_rep["stem_count"], 1)
             self.assertEqual(sep_rep["stems"][0]["filename"], "01_real.wav")
+
+    def test_native_loop_crossfade_continuity(self):
+        """Verify equal-power sine/cosine loop crossfade wraps without click discontinuities across Rust, Go, and C++20."""
+        import ctypes
+        from angelic_concerto.renderer import RegionDescC, SampleBufC, VoiceEventC
+
+        sr = 48000
+        n_samp = sr
+        t = np.arange(n_samp, dtype=np.float32) / float(sr)
+        sig = (0.5 * np.sin(2.0 * math.pi * 211.3 * t)).astype(np.float32)
+        wav = np.ascontiguousarray(np.stack([sig, sig], axis=1), dtype=np.float32)
+
+        l_start, l_end = 10000, 26000
+        total_frames = 40000
+        sb = SampleBufC(
+            data=wav.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            num_frames=n_samp, sample_rate=sr, smpl_loop_start=-1, smpl_loop_end=-1,
+        )
+        reg = RegionDescC(
+            sample_idx=0, lokey=0, hikey=127, pitch_keycenter=69, lovel=0, hivel=127,
+            seq_pos=0, seq_len=0,
+            xfin_lovel=-1.0, xfin_hivel=-1.0, xfout_lovel=-1.0, xfout_hivel=-1.0,
+            xfin_locc1=-1.0, xfin_hicc1=-1.0, xfout_locc1=-1.0, xfout_hicc1=-1.0,
+            tune_cents=0.0, transpose=0.0, volume_db=0.0, gain_cc1_db=0.0,
+            amp_veltrack=0.0, pan=0.0, offset=0,
+            ampeg_attack=0.004, ampeg_vel2attack=0.0, ampeg_hold=0.0,
+            ampeg_decay=10.0, ampeg_sustain=1.0, ampeg_release=0.2,
+            loop_mode=2, loop_start=l_start, loop_end=l_end,
+            cutoff_hz=-1.0, cutoff_cc1_hz=0.0, fil_veltrack_hz=0.0,
+            fil_keycenter=60, fil_keytrack=0.0, fil_poles=1,
+        )
+        ev = VoiceEventC(
+            start_frame=0, release_frame=38000, midi_note=69, velocity=127,
+            desk_detune_cents=0.0, desk_pan=0.0, desk_gain=1.0,
+            vib_rate_hz=0.0, vib_depth_cents=0.0, vib_delay_sec=10.0,
+            vib_phase0=0.0, rr_index=0,
+        )
+        null_f = ctypes.POINTER(ctypes.c_float)()
+        rendered = {}
+        for be in ("rust", "go", "cpp"):
+            try:
+                lib = get_native_lib(backend=be)
+            except FileNotFoundError:
+                continue
+            out = np.zeros((total_frames, 2), dtype=np.float32)
+            lib.render_sfz_track(
+                ctypes.byref(sb), 1, ctypes.byref(reg), 1, ctypes.byref(ev), 1,
+                null_f, null_f, 0, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                total_frames, sr,
+            )
+            diffs = np.abs(np.diff(out[:, 0]))
+            steady_max = float(np.max(diffs[5000:22000]))
+            wrap_max = float(np.max(diffs[25800:26200]))
+            self.assertLessEqual(
+                wrap_max,
+                steady_max * 1.5,
+                f"Backend={be} loop wrap discontinuity detected: wrap={wrap_max:.5f} vs steady={steady_max:.5f}",
+            )
+            rendered[be] = out
+
+        self.assertGreaterEqual(len(rendered), 1)
+        if "rust" in rendered:
+            for other, arr in rendered.items():
+                if other != "rust":
+                    self.assertLess(float(np.max(np.abs(rendered["rust"] - arr))), 1e-4)
+
+    def test_video_bus_aliases_midi_ports_agent_duration_and_json_extract(self):
+        """Verify custom video bus mapping, >15-track MIDI ports, offline duration scaling, JSON extraction & SFZ locc64."""
+        from angelic_concerto.agent import _extract_json
+        from angelic_concerto.video_export import BUS_STRIP_ALL, _resolve_console_bus
+
+        # 1. Video console bus aliasing handles Aeterna Fantasia custom bus names cleanly
+        bus_energy = {b[1]: np.zeros(4, dtype=np.float32) for b in BUS_STRIP_ALL if b[1] != "__MASTER__"}
+        self.assertEqual(_resolve_console_bus({"bus": "Crystal Keys Organ Bus", "filename": "26_splendid_grand_piano.wav"}, bus_energy), "Solo Piano Bus")
+        self.assertEqual(_resolve_console_bus({"bus": "Crystal Keys Organ Bus", "filename": "27_dual_concert_harps.wav"}, bus_energy), "Mana Magic Bus")
+        self.assertEqual(_resolve_console_bus({"bus": "Crystal Keys Organ Bus", "filename": "29_cathedral_pipe_organ.wav"}, bus_energy), "Organ Choir Bus")
+        self.assertEqual(_resolve_console_bus({"bus": "Opera Choir Bus", "filename": "30_male_opera_choir_40v.wav"}, bus_energy), "Organ Choir Bus")
+
+        # 2. _extract_json handles prose with stray braces prior to JSON payload
+        self.assertEqual(_extract_json('Note: {ignore me} -> {"ok": true, "n": 3}'), {"ok": True, "n": 3})
+
+        # 3. Offline planner matches requested minute durations closely (3, 4, 5, 6, 7 min)
+        ag = AngelicMaestroAgent(provider="local")
+        for mins in (3, 4, 5, 6, 7):
+            bp = ag.plan_blueprint(f"{mins}-minute nostalgic winter forest symphony")
+            self.assertEqual(validate_blueprint(bp), [])
+            dur = sum(m["bars"] * 240.0 / float(m["bpm"]) for m in bp["movements"])
+            self.assertAlmostEqual(dur, mins * 60.0, delta=3.0)
+
+        # 4. MIDI export emits MIDI Port Meta Events (FF 21 01 <port>) for >15 melodic tracks
+        with tempfile.TemporaryDirectory() as tmp:
+            import importlib.util
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            preset_path = os.path.join(repo_root, "presets", "aeterna_fantasia_ff200.py")
+            spec = importlib.util.spec_from_file_location("aeterna_midi_port_test", preset_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            sc_path = os.path.join(tmp, "aeterna.json")
+            mod.compose(sc_path)
+            mid_path = os.path.join(tmp, "aeterna.mid")
+            export_midi(sc_path, mid_path)
+            raw_mid = open(mid_path, "rb").read()
+            self.assertIn(b"\xFF\x21\x01\x00", raw_mid)
+            self.assertIn(b"\xFF\x21\x01\x01", raw_mid)
+
+            # 5. Malformed locc64 in SFZ does not crash parse_sfz, and non-finite overrides fail cleanly
+            wav_ok = os.path.join(tmp, "ok.wav")
+            sf.write(wav_ok, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="PCM_16")
+            sfz_locc = os.path.join(tmp, "locc_bad.sfz")
+            with open(sfz_locc, "w", encoding="utf-8") as f:
+                f.write("<region> sample=ok.wav locc64=notanumber\n")
+            regs, _ = parse_sfz(sfz_locc, allowed_root=tmp)
+            self.assertEqual(len(regs), 1)
+
+            irs = build_concert_hall_irs(48000)
+            for bad_field in ({"attack_override": float("nan")}, {"target_db": float("inf")}, {"hall_wet_scale": -1.0}):
+                tcfg = {"filename": "ok.wav", "sfz_files": ["locc_bad.sfz"], "notes": [[0, 4800, 69, 100]]}
+                tcfg.update(bad_field)
+                with self.assertRaises(ValueError):
+                    render_one_track(tcfg, 48000, 48000, tmp, irs, tmp)
+
+    def test_documentation_and_metadata_integrity(self):
+        """Verify zero broken markdown links/anchors, valid CLI/Make/Python doc snippets, and aligned versions."""
+        import argparse
+        import ast
+        import importlib
+        import pathlib
+        import re
+        import shlex
+        import angelic_concerto
+        import angelic_concerto.cli as cli_mod
+
+        repo = pathlib.Path(__file__).resolve().parent.parent
+        md_files = (
+            [repo / "README.md", repo / "SECURITY.md", repo / "rules" / "AGENTS.md", repo / "agents" / "angelic-maestro.md"]
+            + sorted((repo / "docs").glob("*.md"))
+            + sorted((repo / "skills").glob("*/SKILL.md"))
+        )
+
+        # 1. Package, plugin, and Rust crate versions must match
+        ver_pkg = angelic_concerto.__version__
+        ver_pyp = re.search(r'version\s*=\s*"([^"]+)"', (repo / "pyproject.toml").read_text(encoding="utf-8")).group(1)
+        ver_plg = json.loads((repo / "plugin.json").read_text(encoding="utf-8"))["version"]
+        ver_rs = re.search(r'version\s*=\s*"([^"]+)"', (repo / "engine" / "rust" / "Cargo.toml").read_text(encoding="utf-8")).group(1)
+        self.assertEqual({ver_pkg, ver_pyp, ver_plg, ver_rs}, {ver_pkg})
+
+        # 2. Verify all relative markdown links and heading anchors
+        def slugify(heading: str) -> str:
+            s = re.sub(r"[`*_~]", "", heading.strip().lower())
+            s = re.sub(r"[^\w\s-]", "", s)
+            return re.sub(r"\s+", "-", s)
+
+        def headings_for(path: pathlib.Path):
+            slugs, counts, in_fence = set(), {}, False
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                m = re.match(r"^#{1,6}\s+(.+)$", line)
+                if m:
+                    base = slugify(m.group(1))
+                    if base in counts:
+                        counts[base] += 1
+                        slugs.add(f"{base}-{counts[base]}")
+                    else:
+                        counts[base] = 0
+                        slugs.add(base)
+            return slugs
+
+        h_cache = {md.resolve(): headings_for(md) for md in md_files}
+        link_re = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+        make_targets = set(re.findall(r"^([A-Za-z0-9_.-]+):", (repo / "Makefile").read_text(encoding="utf-8"), re.M))
+
+        # Capture real CLI argparse parser
+        captured = {}
+        orig_pa = argparse.ArgumentParser.parse_args
+
+        def grab(self_p, args=None, namespace=None):
+            captured["parser"] = self_p
+            raise StopIteration()
+
+        argparse.ArgumentParser.parse_args = grab
+        try:
+            cli_mod.main(["compose"])
+        except StopIteration:
+            pass
+        finally:
+            argparse.ArgumentParser.parse_args = orig_pa
+        cli_parser = captured["parser"]
+
+        placeholders = {
+            "small|medium|large|x-large|<16..200>": "large",
+            "rust|go|cpp": "rust",
+            "rust|go|cpp|all": "all",
+            "contain|cover|stretch": "contain",
+            "a4|11x17|210x297mm": "a4",
+            "gemini|openai|anthropic|lmstudio": "gemini",
+            "<N>": "200",
+            "WxH": "1920x1080",
+        }
+
+        for md in md_files:
+            text = md.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            in_fence = False
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    i += 1
+                    continue
+                if not in_fence:
+                    for m in link_re.finditer(line):
+                        href = m.group(2).strip()
+                        if href.startswith(("http://", "https://", "mailto:")):
+                            continue
+                        if href.startswith("#"):
+                            self.assertIn(href[1:], h_cache[md.resolve()], f"Broken anchor {href} in {md}")
+                        else:
+                            parts = href.split("#", 1)
+                            target = (md.parent / parts[0]).resolve()
+                            self.assertTrue(target.exists(), f"Broken link {href} in {md}")
+                            if len(parts) == 2 and target.is_file():
+                                anchors = h_cache.get(target) or headings_for(target)
+                                self.assertIn(parts[1], anchors, f"Broken anchor {href} in {md}")
+                else:
+                    if "angelic-concerto " in line and not line.strip().startswith("#"):
+                        cmd = line.strip()
+                        while cmd.endswith("\\") and i + 1 < len(lines):
+                            i += 1
+                            cmd = cmd[:-1].rstrip() + " " + lines[i].strip()
+                        cmd_clean = re.sub(r"\s+#.*$", "", cmd)
+                        toks = shlex.split(cmd_clean)
+                        if "angelic-concerto" in toks:
+                            cli_args = [placeholders.get(tok, tok) for tok in toks[toks.index("angelic-concerto") + 1:]]
+                            cli_parser.parse_args(cli_args)
+                for mm in re.finditer(r"\bmake\s+([a-z][a-z0-9_-]*)", line):
+                    self.assertIn(mm.group(1), make_targets, f"Invalid make target {mm.group(1)} in {md}")
+                i += 1
+
+            for pm in re.finditer(r"```python\n(.*?)```", text, re.S):
+                tree = ast.parse(pm.group(1))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("angelic_concerto"):
+                        mod = importlib.import_module(node.module)
+                        for alias in node.names:
+                            if alias.name != "*":
+                                self.assertTrue(hasattr(mod, alias.name), f"Missing {alias.name} in {node.module} ({md})")
 
 
 if __name__ == "__main__":

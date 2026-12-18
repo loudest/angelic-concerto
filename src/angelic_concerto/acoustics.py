@@ -32,8 +32,8 @@ DEFAULT_TIERS: Dict[str, Dict[str, float]] = {
     },
 }
 
-# Unit-energy IR reference calibration so wet=0.065..0.180 maps to -20.5..-11.7 dB wet-to-dry
-# stage ambience regardless of sample rate or RT60 length.
+# Unit-energy IR reference calibration: nominal wet*1.45 spans -20.5..-11.7 dB
+# (-21.9..-13.1 dB effective wet-to-dry after 0.84/0.16 stereo cross-feed) regardless of SR or RT60.
 _IR_ENERGY_CALIBRATION = 1.45
 
 

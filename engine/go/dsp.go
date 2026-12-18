@@ -4,7 +4,7 @@
 // Zero-dependency Go implementation matching the exact C ABI and DSP mathematics of
 // `engine/rust/src/lib.rs` and `engine/orchestra_engine.cpp`:
 //   - Catmull-Rom 4-point cubic resampling
-//   - Equal-power Hann crossfade looping (SFZ loops, WAV RIFF smpl chunks, & auto-sustain)
+//   - Equal-power sine/cosine crossfade looping (SFZ loops, WAV RIFF smpl chunks, & auto-sustain)
 //   - Velocity & live CC1 dynamics crossfading + round-robin cycling
 //   - Deterministic anti-machine-gun per-note micro-variation & multi-desk phase decorrelation
 //   - Dynamic 1-pole / 2-pole acoustic brightness filter modulated by CC1, CC11, velocity & keytrack
@@ -567,8 +567,13 @@ func renderSFZTrackCore(
 				}
 
 				if doLoop && isFinite64(pos) && pos >= float64(lEnd) {
-					loopLen := float64(lEnd - lStart)
-					pos = float64(lStart) + math.Mod(pos-float64(lStart), loopLen)
+					wrapStart := float64(lStart + xfadeLen)
+					loopLen := float64(lEnd - (lStart + xfadeLen))
+					if loopLen > 1.0 {
+						pos = wrapStart + math.Mod(pos-wrapStart, loopLen)
+					} else {
+						pos = float64(lStart) + math.Mod(pos-float64(lStart), float64(lEnd-lStart))
+					}
 				}
 				if !isFinite64(pos) || pos >= float64(sb.numFrames-2) || pos < 0.0 {
 					break

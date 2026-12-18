@@ -181,9 +181,15 @@ def main(argv=None):
             symphony_size=args.symphony_size,
         )
     elif args.command == "mix":
-        build_and_bounce_session(args.score, args.stems, args.session, args.wav, soundcraft_bin=args.soundcraft_bin)
+        build_and_bounce_session(
+            args.score, args.stems, args.session, args.wav,
+            soundcraft_bin=args.soundcraft_bin,
+            clear_cached_audio_files=True,
+        )
         if args.mp3:
-            encode_mp3(args.wav, args.mp3)
+            with open(args.score, "r", encoding="utf-8") as f:
+                spec_meta = (json.load(f) or {}).get("metadata")
+            encode_mp3(args.wav, args.mp3, metadata=spec_meta)
         if args.open:
             open_session_in_soundcraft(args.session)
     elif args.command == "qc":

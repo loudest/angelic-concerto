@@ -138,13 +138,24 @@ def load_skill_context(root_dir: Optional[str] = None) -> str:
 
 def _extract_json(text: str) -> dict:
     cleaned = text.strip()
-    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
-    if m:
-        cleaned = m.group(1)
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise ValueError(f"LLM response did not contain a valid JSON object: {text[:300]}")
-    return json.loads(cleaned[start:end + 1])
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    candidates = [m.group(1)] if m else []
+    candidates.append(cleaned)
+    decoder = json.JSONDecoder()
+    for cand in candidates:
+        pos = 0
+        while True:
+            start = cand.find("{", pos)
+            if start == -1:
+                break
+            try:
+                obj, _ = decoder.raw_decode(cand, start)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            pos = start + 1
+    raise ValueError(f"LLM response did not contain a valid JSON object: {text[:300]}")
 
 
 class LLMClient:
@@ -237,11 +248,11 @@ class LLMClient:
         return _extract_json(data["content"][0]["text"])
 
     def _local_deterministic_blueprint(self, user_prompt: str) -> dict:
-        """Offline deterministic maestro planner — parses duration/mood from prompt with zero API key."""
+        """Offline deterministic maestro planner: parses duration/mood from prompt with zero API key."""
         brief_clean = user_prompt.split("for this request:\n", 1)[-1].split("\n\nFix these", 1)[0].strip()
         low = brief_clean.lower()
         m_min = re.search(r"(\d+)\s*[-]?\s*(?:min(?:ute)?s?\b)", low)
-        target_min = int(m_min.group(1)) if m_min else 4
+        target_min = max(1, min(12, int(m_min.group(1)))) if m_min else 4
         is_boss = any(w in low for w in ("boss", "battle", "final fantasy", "epic", "apocalypse", "war"))
         is_mana = any(w in low for w in ("mana", "chrono", "forest", "pastoral", "village", "winter"))
 
@@ -274,6 +285,34 @@ class LLMClient:
                 {"name": "V. Dawn of Eternity", "bars": 16, "bpm": 96, "rubato_ms": 14, "key": "D major", "transpose": 0, "style": "triumph", "dynamics": 120, "chords": ["IMaj", "vi", "bVI", "bVII", "IMaj"]},
                 {"name": "VI. Gentle Sunset", "bars": 5, "bpm": 60, "rubato_ms": 24, "key": "D major", "transpose": 0, "style": "epilogue", "dynamics": 66, "chords": ["IMaj", "bVI", "bVII", "IMaj"]},
             ]
+
+        # Scale bar counts to match requested minute duration cleanly when target_min differs from template length.
+        target_sec = float(target_min * 60)
+        cur_sec = sum(m["bars"] * 240.0 / float(m["bpm"]) for m in movements)
+        if abs(cur_sec - target_sec) > 1.0:
+            scale = target_sec / cur_sec
+            for idx, mv in enumerate(movements):
+                min_b = 4 if idx == len(movements) - 1 else 2
+                mv["bars"] = max(min_b, min(64, int(round(mv["bars"] * scale))))
+            for _ in range(32):
+                cur_sec = sum(m["bars"] * 240.0 / float(m["bpm"]) for m in movements)
+                err = target_sec - cur_sec
+                if abs(err) <= 0.75:
+                    break
+                step = 1 if err > 0 else -1
+                best_idx = None
+                best_rem = abs(err)
+                for idx, mv in enumerate(movements):
+                    min_b = 4 if idx == len(movements) - 1 else 2
+                    cand_b = mv["bars"] + step
+                    if min_b <= cand_b <= 64:
+                        rem = abs(err - step * (240.0 / float(mv["bpm"])))
+                        if rem < best_rem - 1e-6:
+                            best_rem = rem
+                            best_idx = idx
+                if best_idx is None:
+                    break
+                movements[best_idx]["bars"] += step
 
         short_brief = brief_clean[:60].rsplit(" ", 1)[0].strip() if len(brief_clean) > 60 else brief_clean
         bp_size: Union[int, str] = 200
@@ -376,7 +415,7 @@ class AngelicMaestroAgent:
             self._write_maestro_notes(out, bp, report)
             return report
 
-        # 3. Render Real Studio Stems via Native C++20 / Rust Engine + 5-Tier Concert Hall IR
+        # 3. Render Real Studio Stems via Native Rust / Go / C++20 Engine + 5-Tier Concert Hall IR
         stems_dir = os.path.join(out, "stems")
         if self.engine_backend:
             render_score(score_path, out_dir=stems_dir, sso_dir=self.sso_dir, backend=self.engine_backend)
@@ -449,7 +488,7 @@ class AngelicMaestroAgent:
             "## Movements",
         ]
         for mv in bp.get("movements", []):
-            lines.append(f"- **{mv['name']}** — `{mv['bars']}` bars @ `{mv['bpm']} BPM` ({mv.get('key', '')}, `{mv.get('style', '')}`)")
+            lines.append(f"- **{mv['name']}** - `{mv['bars']}` bars @ `{mv['bpm']} BPM` ({mv.get('key', '')}, `{mv.get('style', '')}`)")
         if report["passes"]:
             last = report["passes"][-1]
             lines += ["", "## Mastering QC Result", f"- **Passed:** `{last['passed']}`"]

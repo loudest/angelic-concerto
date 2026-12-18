@@ -259,7 +259,7 @@ def build_cc_curve(cc_points, total_frames: int, default_val: float = 96.0) -> n
 
 def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_irs: dict, sso_dir: str,
                      backend: Optional[str] = None):
-    """Render one multi-desk symphonic stem via native C++20/Rust engine + 5-tier concert hall convolution."""
+    """Render one multi-desk symphonic stem via native Rust/Go/C++20 engine + 5-tier concert hall convolution."""
     t0 = time.time()
     if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
         raise ValueError(f"Invalid total_frames for rendering: {total_frames}")
@@ -311,6 +311,13 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     off_ovr = tcfg.get("offset_override")
     auto_loop = bool(tcfg.get("auto_sustain_loop", False))
     veltrack_ovr = tcfg.get("veltrack_override")
+    for oname, oval in (
+        ("attack_override", atk_ovr),
+        ("release_override", rel_ovr),
+        ("veltrack_override", veltrack_ovr),
+    ):
+        if oval is not None and not math.isfinite(float(oval)):
+            raise ValueError(f"Track '{fname}' has non-finite override {oname}={oval}")
 
     c_regions = (RegionDescC * len(active_regions))()
     for i, r in enumerate(active_regions):
@@ -411,6 +418,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
     raw_wet_scale = tcfg.get("hall_wet_scale")
     hall_wet_scale = float(raw_wet_scale if raw_wet_scale is not None else (role_profile["hall_wet_scale"] or 1.0))
+    if not math.isfinite(hall_wet_scale) or hall_wet_scale < 0.0:
+        raise ValueError(f"Track '{fname}' has invalid hall_wet_scale={hall_wet_scale}")
     out_buf = apply_hall_convolution(
         out_buf,
         tcfg.get("hall_tier", "mid_winds_keys"),
@@ -422,6 +431,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     # Subtle Mid/Side stereo imaging refinement per musical role (no-op for width == 1.0)
     raw_width = tcfg.get("stereo_width")
     stereo_width = float(raw_width if raw_width is not None else (role_profile["stereo_width"] or 1.0))
+    if not math.isfinite(stereo_width) or stereo_width < 0.0:
+        raise ValueError(f"Track '{fname}' has invalid stereo_width={stereo_width}")
     if abs(stereo_width - 1.0) > 1e-4:
         mid = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
         side = 0.5 * (out_buf[:, 0] - out_buf[:, 1]) * stereo_width
@@ -439,6 +450,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
     peak = float(np.max(np.abs(out_buf)))
     target_db = float(tcfg.get("target_db", -5.5))
+    if not math.isfinite(target_db):
+        raise ValueError(f"Track '{fname}' has non-finite target_db={target_db}")
     normalize_exact = bool(tcfg.get("normalize_exact", False))
 
     role_ceiling = role_profile.get("ceiling_db")
@@ -450,6 +463,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     max_gain_db = tcfg.get("max_gain_db")
     if max_gain_db is None:
         max_gain_db = role_profile.get("max_gain_db")
+    if max_gain_db is not None and not math.isfinite(float(max_gain_db)):
+        raise ValueError(f"Track '{fname}' has non-finite max_gain_db={max_gain_db}")
     if peak > 1e-6:
         desired_gain = (10.0 ** (effective_target_db / 20.0)) / peak
         if max_gain_db is not None and not normalize_exact:

@@ -1006,12 +1006,20 @@ def export_midi(score_json_path: str, out_path: str, consolidate_articulations: 
     tracks_bytes = [encode_track(meta_events)]
     melodic_channels = [c for c in range(16) if c != 9]
 
-    for idx, p in enumerate(parts):
-        ch = 9 if p["is_perc"] else melodic_channels[idx % len(melodic_channels)]
+    melodic_idx = 0
+    for p in parts:
+        if p["is_perc"]:
+            ch = 9
+            port = 0
+        else:
+            port = melodic_idx // len(melodic_channels)
+            ch = melodic_channels[melodic_idx % len(melodic_channels)]
+            melodic_idx += 1
         t_evs: List[Tuple[int, bytes]] = []
         nb = p["name"].encode("utf-8", errors="ignore")[:80]
         t_evs.append((0, b"\xFF\x03" + _vlq(len(nb)) + nb))
         if not p["is_perc"]:
+            t_evs.append((0, bytes([0xFF, 0x21, 0x01, port & 0x7F])))
             prog = max(0, min(127, int(p["gm_program"]) - 1))
             t_evs.append((0, bytes([0xC0 | ch, prog])))
         for ev in p["events"]:

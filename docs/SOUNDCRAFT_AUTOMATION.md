@@ -35,9 +35,10 @@ Key commands orchestrated by `soundcraft_bridge.py`:
 
 ## Security & Localhost RPC Hygiene
 
-- **Bounded Handshake & RPC Framing:** `launch_soundcraft_headless()` reads stdout lines with an `8192`-byte cap and verifies `SOUNDCRAFT_CONTROL_PORT` is in `1..65535`. `SoundCraftClient` connects strictly to `127.0.0.1`, serializes requests with `allow_nan=False`, and caps incoming JSON-RPC responses at 16 MiB (`MAX_RPC_RESPONSE_BYTES`).
+- **Executable Override:** Override the default macOS binary path (`/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft`) via `ANGELIC_SOUNDCRAFT_BIN` or `--soundcraft-bin`.
+- **Bounded Handshake & RPC Framing:** `launch_soundcraft_headless()` reads stdout lines with an `8192`-byte cap and verifies `SOUNDCRAFT_CONTROL_PORT` is in `1..65535`. `SoundCraftClient` connects strictly to `127.0.0.1`, serializes requests with `allow_nan=False`, and caps incoming JSON-RPC responses at 16 MiB (`MAX_RPC_LINE_BYTES`).
 - **Path & Score Bounds Validation:** `build_and_bounce_session()` validates `sample_rate` (`8000..384000`) and `total_samples` (`1..MAX_SCORE_TOTAL_SAMPLES`), resolves every stem via `safe_stem_filename()` + `safe_child_path()`, and rejects path traversal or symlinks escaping `stem_dir`.
-- **Safe GUI Launch & MP3 Encoding:** `open_session_in_soundcraft()` validates the `.scraft` suffix and file existence before invoking macOS `open`. `encode_mp3()` passes absolute paths (`os.path.abspath`), enforces `^[0-9]{2,3}k$` bitrates, and restricts FFmpeg ID3 tags to an explicit allowlist (`title`, `artist`, `album`, `genre`, `date`, `comment`).
+- **Safe GUI Launch & MP3 Encoding:** `open_session_in_soundcraft()` validates the `.scraft` suffix and file existence before invoking macOS `open`. `encode_mp3()` passes absolute paths (`os.path.abspath`), enforces `^[0-9]{2,3}k$` bitrates, and restricts FFmpeg ID3 tags to an explicit 9-key allowlist (`title`, `artist`, `album`, `genre`, `date`, `comment`, `track`, `composer`, `symphony_size`).
 
 ---
 

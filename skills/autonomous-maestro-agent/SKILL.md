@@ -90,7 +90,7 @@ angelic-concerto agent "5-minute nostalgic Chrono Trigger snow village symphony"
 
 - **Allowed `style` archetypes:** `pastoral`, `forest`, `omen`, `adventure`, `battle`, `nocturne`, `triumph`, `epilogue`.
 - **Allowed `chords`:** `i`, `IV_dor`, `bVI`, `bVII`, `bIII`, `iv`, `V7`, `v`, `bII`, `II7`, `IMaj`, `vi`, `iii`, `VMaj`, `IVMaj`, `trit`.
-- **Ranges & Resource Bounds:** `symphony_size` in `[16, 200]` (or `"small"`, `"medium"`, `"large"`, `"x-large"`), `1..24` movements, `bpm` in `[40, 200]`, `bars` in `[2, 64]` (max `512` total bars), `rubato_ms` in `[0, 80]`, `transpose` in `[-24, 24]`, `dynamics` in `[1, 127]`, chords capped at `64` per movement, melody notes capped at `256` per movement with MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
+- **Ranges & Resource Bounds:** `symphony_size` in `[16, 200]` (or `"small"`, `"medium"`, `"large"`, `"x-large"`), `1..24` movements, `bpm` in `[40, 200]`, `bars` in `[2, 64]` (max `512` total bars), `rubato_ms` in `[0, 200]`, `transpose` in `[-24, 24]`, `dynamics` in `[1, 127]`, chords capped at `128` per movement, melody notes capped at `2048` (`MAX_MELODY_EVENTS_PER_MOVEMENT`) per movement with MIDI pitches in `[36, 96]` (ideally `[48, 88]`).
 - **Concert Hall Tail Guarantee:** When the final movement has `bars >= 4`, `blueprint_compiler.py` automatically reserves the final bar for natural hall reverb decay to silence (`<= -55 dBFS`).
 
 ---
