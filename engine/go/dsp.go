@@ -167,9 +167,15 @@ func sampleCubic(stereoData []float32, n int32, pos float64) (float32, float32) 
 	if !isFinite64(pos) || n <= 0 || len(stereoData) < int(n)*2 {
 		return 0.0, 0.0
 	}
-	i1 := int32(math.Floor(pos))
-	frac := float32(pos - float64(i1))
 	last := n - 1
+	clampedPos := pos
+	if clampedPos < 0.0 {
+		clampedPos = 0.0
+	} else if clampedPos > float64(last) {
+		clampedPos = float64(last)
+	}
+	i1 := int32(math.Floor(clampedPos))
+	frac := float32(clampedPos - float64(i1))
 	i0 := int(clampi32(i1-1, 0, last))
 	ia := int(clampi32(i1, 0, last))
 	i2 := int(clampi32(i1+1, 0, last))
@@ -194,8 +200,11 @@ func sampleCubic(stereoData []float32, n int32, pos float64) (float32, float32) 
 }
 
 func calcXF(val, inLo, inHi, outLo, outHi float32) float32 {
+	if !isFinite32(val) {
+		return 0.0
+	}
 	g := float32(1.0)
-	if inLo >= 0.0 && inHi > inLo {
+	if isFinite32(inLo) && isFinite32(inHi) && inLo >= 0.0 && inHi > inLo {
 		if val <= inLo {
 			return 0.0
 		}
@@ -203,7 +212,7 @@ func calcXF(val, inLo, inHi, outLo, outHi float32) float32 {
 			g *= (val - inLo) / (inHi - inLo)
 		}
 	}
-	if outLo >= 0.0 && outHi > outLo {
+	if isFinite32(outLo) && isFinite32(outHi) && outLo >= 0.0 && outHi > outLo {
 		if val >= outHi {
 			return 0.0
 		}
@@ -250,8 +259,8 @@ func renderSFZTrackCore(
 		vseed := hashU32(
 			uint32(ei)*73856093 ^
 				uint32(ev.startFrame)*19349663 ^
-				uint32(ev.midiNote+17)*83492791 ^
-				uint32(ev.rrIndex+3)*2654435761,
+				(uint32(ev.midiNote)+17)*83492791 ^
+				(uint32(ev.rrIndex)+3)*2654435761,
 		)
 		uAtk := hashSigned(vseed ^ 0x11)
 		uFlt := hashSigned(vseed ^ 0x22)
@@ -296,11 +305,11 @@ func renderSFZTrackCore(
 			var lStart, lEnd int32 = -1, -1
 			doLoop := false
 			if reg.loopMode == 2 {
-				if reg.loopStart >= 0 && reg.loopEnd > reg.loopStart+512 && reg.loopEnd < sb.numFrames {
+				if reg.loopStart >= 0 && reg.loopEnd < sb.numFrames && reg.loopEnd > reg.loopStart && (reg.loopEnd-reg.loopStart) > 512 {
 					lStart = reg.loopStart
 					lEnd = reg.loopEnd
 					doLoop = true
-				} else if sb.smplLoopStart >= 0 && sb.smplLoopEnd > sb.smplLoopStart+512 && sb.smplLoopEnd < sb.numFrames {
+				} else if sb.smplLoopStart >= 0 && sb.smplLoopEnd < sb.numFrames && sb.smplLoopEnd > sb.smplLoopStart && (sb.smplLoopEnd-sb.smplLoopStart) > 512 {
 					lStart = sb.smplLoopStart
 					lEnd = sb.smplLoopEnd
 					doLoop = true
@@ -525,19 +534,22 @@ func renderSFZTrackCore(
 				}
 				if blk != lastBlk {
 					lastBlk = blk
-					cc1Val := float32(96.0)
+					rawCC1 := float32(96.0)
 					if hasCC1 {
-						cc1Val = cc1Blocks[clampi32(blk, 0, numCC1-1)]
+						rawCC1 = cc1Blocks[clampi32(blk, 0, numCC1-1)]
 					}
-					cc11Val := float32(116.0)
+					rawCC11 := float32(116.0)
 					if hasCC11 {
-						cc11Val = cc11Blocks[clampi32(blk, 0, numCC11-1)]
+						rawCC11 = cc11Blocks[clampi32(blk, 0, numCC11-1)]
 					}
-					cc1Norm = clampf(cc1Val/127.0, 0.0, 1.0)
-					cc11Norm = clampf(cc11Val/127.0, 0.0, 1.0)
+					cc1Val := clampf(rawCC1, 0.0, 127.0)
+					cc11Val := clampf(rawCC11, 0.0, 127.0)
+					cc1Norm = cc1Val / 127.0
+					cc11Norm = cc11Val / 127.0
 					cc1XF = calcXF(cc1Val, reg.xfinLocc1, reg.xfinHicc1, reg.xfoutLocc1, reg.xfoutHicc1)
-					if reg.gainCC1DB != 0.0 {
-						cc1Gain = float32(math.Pow(10.0, float64(reg.gainCC1DB*cc1Norm)/20.0))
+					safeGainCC1DB := clampf(reg.gainCC1DB, -144.0, 48.0)
+					if safeGainCC1DB != 0.0 {
+						cc1Gain = float32(math.Pow(10.0, float64(safeGainCC1DB*cc1Norm)/20.0))
 					} else {
 						cc1Gain = 1.0
 					}
@@ -612,6 +624,13 @@ func renderSFZTrackCore(
 						fc = clampf((5600.0+13200.0*velNorm)*(0.84+0.16*cc11Norm)*noteBrightVar*transBright, 1200.0, 20500.0)
 					}
 					lpA = 1.0 - float32(math.Exp(float64(-2.0*kPiF*fc*invOutSrF)))
+				}
+
+				if !isFinite32(sL) {
+					sL = 0.0
+				}
+				if !isFinite32(sR) {
+					sR = 0.0
 				}
 
 				lp1L = flushDenormal(lerpf(lp1L, sL, lpA))

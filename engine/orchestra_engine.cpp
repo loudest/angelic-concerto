@@ -25,6 +25,9 @@ namespace {
 inline constexpr double kPi = std::numbers::pi;
 inline constexpr float kPiF = std::numbers::pi_v<float>;
 inline constexpr float kHalfPiF = std::numbers::pi_v<float> * 0.5f;
+inline constexpr int32_t kMaxFFISamples = 65536;
+inline constexpr int32_t kMaxFFIRegions = 262144;
+inline constexpr int32_t kMaxFFIEvents = 2000000;
 
 [[nodiscard]] inline float clampf(float v, float lo, float hi) noexcept {
     if (!std::isfinite(v)) return lo;
@@ -65,9 +68,10 @@ inline void sample_cubic(std::span<const float> stereo_data, int32_t n, double p
         outR = 0.0f;
         return;
     }
-    const int32_t i1 = static_cast<int32_t>(std::floor(pos));
-    const float frac = static_cast<float>(pos - static_cast<double>(i1));
     const int32_t last = n - 1;
+    const double clamped_pos = std::clamp(pos, 0.0, static_cast<double>(last));
+    const int32_t i1 = static_cast<int32_t>(std::floor(clamped_pos));
+    const float frac = static_cast<float>(clamped_pos - static_cast<double>(i1));
     const auto i0 = static_cast<std::size_t>(std::clamp(i1 - 1, 0, last));
     const auto ia = static_cast<std::size_t>(std::clamp(i1, 0, last));
     const auto i2 = static_cast<std::size_t>(std::clamp(i1 + 1, 0, last));
@@ -89,13 +93,14 @@ inline void sample_cubic(std::span<const float> stereo_data, int32_t n, double p
     outR = ((a0R * frac + a1R) * frac + a2R) * frac + y1R;
 }
 
-[[nodiscard]] constexpr float calc_xf(float val, float in_lo, float in_hi, float out_lo, float out_hi) noexcept {
+[[nodiscard]] inline float calc_xf(float val, float in_lo, float in_hi, float out_lo, float out_hi) noexcept {
+    if (!std::isfinite(val)) return 0.0f;
     float g = 1.0f;
-    if (in_lo >= 0.0f && in_hi > in_lo) {
+    if (std::isfinite(in_lo) && std::isfinite(in_hi) && in_lo >= 0.0f && in_hi > in_lo) {
         if (val <= in_lo) return 0.0f;
         if (val < in_hi) g *= (val - in_lo) / (in_hi - in_lo);
     }
-    if (out_lo >= 0.0f && out_hi > out_lo) {
+    if (std::isfinite(out_lo) && std::isfinite(out_hi) && out_lo >= 0.0f && out_hi > out_lo) {
         if (val >= out_hi) return 0.0f;
         if (val > out_lo) g *= (out_hi - val) / (out_hi - out_lo);
     }
@@ -202,22 +207,30 @@ void render_sfz_track(
     int32_t total_frames,
     int32_t out_sr
 ) {
-    if (!samples || !regions || !events || !out_stereo || num_samples <= 0 || num_regions <= 0 ||
-        num_events <= 0 || total_frames <= 0 || total_frames > (INT32_MAX / 2) ||
+    if (!samples || !regions || !events || !out_stereo ||
+        num_samples <= 0 || num_samples > kMaxFFISamples ||
+        num_regions <= 0 || num_regions > kMaxFFIRegions ||
+        num_events <= 0 || num_events > kMaxFFIEvents ||
+        total_frames <= 0 || total_frames > (INT32_MAX / 2) ||
         out_sr <= 0 || out_sr > 384000) [[unlikely]] {
         return;
     }
+
+    const int64_t max_needed_blocks = (static_cast<int64_t>(total_frames) >> 6) + 2;
+    const std::size_t eff_blocks = (num_blocks > 0)
+        ? static_cast<std::size_t>(std::min<int64_t>(num_blocks, max_needed_blocks))
+        : 0u;
 
     const std::span<const SampleBuf> sample_span(samples, static_cast<std::size_t>(num_samples));
     const std::span<const RegionDesc> region_span(regions, static_cast<std::size_t>(num_regions));
     const std::span<const VoiceEvent> event_span(events, static_cast<std::size_t>(num_events));
     const std::span<const float> cc1_span(
-        (cc1_blocks != nullptr && num_blocks > 0) ? cc1_blocks : nullptr,
-        (cc1_blocks != nullptr && num_blocks > 0) ? static_cast<std::size_t>(num_blocks) : 0u
+        (cc1_blocks != nullptr && eff_blocks > 0u) ? cc1_blocks : nullptr,
+        (cc1_blocks != nullptr && eff_blocks > 0u) ? eff_blocks : 0u
     );
     const std::span<const float> cc11_span(
-        (cc11_blocks != nullptr && num_blocks > 0) ? cc11_blocks : nullptr,
-        (cc11_blocks != nullptr && num_blocks > 0) ? static_cast<std::size_t>(num_blocks) : 0u
+        (cc11_blocks != nullptr && eff_blocks > 0u) ? cc11_blocks : nullptr,
+        (cc11_blocks != nullptr && eff_blocks > 0u) ? eff_blocks : 0u
     );
     const std::span<float> out_span(out_stereo, static_cast<std::size_t>(total_frames) * 2u);
 
@@ -238,8 +251,8 @@ void render_sfz_track(
         const uint32_t vseed = hash_u32(
             static_cast<uint32_t>(ei) * 73856093u
             ^ static_cast<uint32_t>(ev.start_frame) * 19349663u
-            ^ static_cast<uint32_t>(ev.midi_note + 17) * 83492791u
-            ^ static_cast<uint32_t>(ev.rr_index + 3) * 2654435761u
+            ^ (static_cast<uint32_t>(ev.midi_note) + 17u) * 83492791u
+            ^ (static_cast<uint32_t>(ev.rr_index) + 3u) * 2654435761u
         );
         const float u_atk   = hash_signed(vseed ^ 0x11u);
         const float u_flt   = hash_signed(vseed ^ 0x22u);
@@ -275,11 +288,11 @@ void render_sfz_track(
             int32_t l_end = -1;
             bool do_loop = false;
             if (reg.loop_mode == 2) {
-                if (reg.loop_start >= 0 && reg.loop_end > reg.loop_start + 512 && reg.loop_end < sb.num_frames) {
+                if (reg.loop_start >= 0 && reg.loop_end < sb.num_frames && reg.loop_end > reg.loop_start && (reg.loop_end - reg.loop_start) > 512) {
                     l_start = reg.loop_start;
                     l_end = reg.loop_end;
                     do_loop = true;
-                } else if (sb.smpl_loop_start >= 0 && sb.smpl_loop_end > sb.smpl_loop_start + 512 && sb.smpl_loop_end < sb.num_frames) {
+                } else if (sb.smpl_loop_start >= 0 && sb.smpl_loop_end < sb.num_frames && sb.smpl_loop_end > sb.smpl_loop_start && (sb.smpl_loop_end - sb.smpl_loop_start) > 512) {
                     l_start = sb.smpl_loop_start;
                     l_end = sb.smpl_loop_end;
                     do_loop = true;
@@ -435,17 +448,20 @@ void render_sfz_track(
                 const int32_t blk = (has_cc1 || has_cc11) ? (f >> 6) : 0;
                 if (blk != last_blk) {
                     last_blk = blk;
-                    const float cc1_val = has_cc1
+                    const float raw_cc1 = has_cc1
                         ? cc1_span[static_cast<std::size_t>(std::clamp(blk, 0, num_cc1 - 1))]
                         : 96.0f;
-                    const float cc11_val = has_cc11
+                    const float raw_cc11 = has_cc11
                         ? cc11_span[static_cast<std::size_t>(std::clamp(blk, 0, num_cc11 - 1))]
                         : 116.0f;
-                    cc1_norm = clampf(cc1_val / 127.0f, 0.0f, 1.0f);
-                    cc11_norm = clampf(cc11_val / 127.0f, 0.0f, 1.0f);
+                    const float cc1_val = clampf(raw_cc1, 0.0f, 127.0f);
+                    const float cc11_val = clampf(raw_cc11, 0.0f, 127.0f);
+                    cc1_norm = cc1_val / 127.0f;
+                    cc11_norm = cc11_val / 127.0f;
                     cc1_xf = calc_xf(cc1_val, reg.xfin_locc1, reg.xfin_hicc1, reg.xfout_locc1, reg.xfout_hicc1);
-                    cc1_gain = (reg.gain_cc1_db != 0.0f)
-                               ? std::pow(10.0f, (reg.gain_cc1_db * cc1_norm) / 20.0f)
+                    const float safe_gain_cc1_db = clampf(reg.gain_cc1_db, -144.0f, 48.0f);
+                    cc1_gain = (safe_gain_cc1_db != 0.0f)
+                               ? std::pow(10.0f, (safe_gain_cc1_db * cc1_norm) / 20.0f)
                                : 1.0f;
                     expr_gain = 0.15f + 0.85f * std::pow(cc11_norm, 1.25f);
                 }
@@ -522,6 +538,9 @@ void render_sfz_track(
                     }
                     lp_a = 1.0f - std::exp(-2.0f * kPiF * fc * inv_out_sr_f);
                 }
+
+                if (!std::isfinite(sL)) sL = 0.0f;
+                if (!std::isfinite(sR)) sR = 0.0f;
 
                 lp1L = flush_denormal(std::lerp(lp1L, sL, lp_a));
                 lp1R = flush_denormal(std::lerp(lp1R, sR, lp_a));

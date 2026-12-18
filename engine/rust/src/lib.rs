@@ -15,7 +15,12 @@
 use std::f32::consts::{FRAC_PI_2 as HALF_PI_F, PI as PI_F};
 use std::f64::consts::PI;
 use std::ffi::c_char;
+use std::mem::align_of;
 use std::slice;
+
+const MAX_FFI_SAMPLES: i32 = 65_536;
+const MAX_FFI_REGIONS: i32 = 262_144;
+const MAX_FFI_EVENTS: i32 = 2_000_000;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -94,6 +99,11 @@ pub struct VoiceEvent {
 }
 
 #[inline(always)]
+fn is_aligned<T>(ptr: *const T) -> bool {
+    (ptr as usize) & (align_of::<T>() - 1) == 0
+}
+
+#[inline(always)]
 fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
     if !v.is_finite() {
         return lo;
@@ -150,9 +160,10 @@ fn sample_cubic(stereo_data: &[f32], n: i32, pos: f64) -> (f32, f32) {
     if !pos.is_finite() || n <= 0 || stereo_data.len() < (n as usize) * 2 {
         return (0.0f32, 0.0f32);
     }
-    let i1 = pos.floor() as i32;
-    let frac = (pos - (i1 as f64)) as f32;
     let last = n - 1;
+    let clamped_pos = pos.clamp(0.0f64, last as f64);
+    let i1 = clamped_pos.floor() as i32;
+    let frac = (clamped_pos - (i1 as f64)) as f32;
     let i0 = (i1 - 1).clamp(0, last) as usize;
     let ia = i1.clamp(0, last) as usize;
     let i2 = (i1 + 1).clamp(0, last) as usize;
@@ -178,8 +189,11 @@ fn sample_cubic(stereo_data: &[f32], n: i32, pos: f64) -> (f32, f32) {
 
 #[inline(always)]
 fn calc_xf(val: f32, in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32) -> f32 {
+    if !val.is_finite() {
+        return 0.0f32;
+    }
     let mut g = 1.0f32;
-    if in_lo >= 0.0f32 && in_hi > in_lo {
+    if in_lo.is_finite() && in_hi.is_finite() && in_lo >= 0.0f32 && in_hi > in_lo {
         if val <= in_lo {
             return 0.0f32;
         }
@@ -187,7 +201,7 @@ fn calc_xf(val: f32, in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32) -> f32 {
             g *= (val - in_lo) / (in_hi - in_lo);
         }
     }
-    if out_lo >= 0.0f32 && out_hi > out_lo {
+    if out_lo.is_finite() && out_hi.is_finite() && out_lo >= 0.0f32 && out_hi > out_lo {
         if val >= out_hi {
             return 0.0f32;
         }
@@ -278,6 +292,7 @@ fn render_sfz_track_safe(
             if sb.num_frames < 16
                 || sb.num_frames > i32::MAX / 2
                 || sb.data.is_null()
+                || !is_aligned(sb.data)
                 || sb.sample_rate <= 0
                 || sb.sample_rate > 384_000
             {
@@ -305,15 +320,17 @@ fn render_sfz_track_safe(
             let mut do_loop = false;
             if reg.loop_mode == 2 {
                 if reg.loop_start >= 0
-                    && reg.loop_end > reg.loop_start + 512
                     && reg.loop_end < sb.num_frames
+                    && reg.loop_end > reg.loop_start
+                    && (reg.loop_end - reg.loop_start) > 512
                 {
                     l_start = reg.loop_start;
                     l_end = reg.loop_end;
                     do_loop = true;
                 } else if sb.smpl_loop_start >= 0
-                    && sb.smpl_loop_end > sb.smpl_loop_start + 512
                     && sb.smpl_loop_end < sb.num_frames
+                    && sb.smpl_loop_end > sb.smpl_loop_start
+                    && (sb.smpl_loop_end - sb.smpl_loop_start) > 512
                 {
                     l_start = sb.smpl_loop_start;
                     l_end = sb.smpl_loop_end;
@@ -514,18 +531,20 @@ fn render_sfz_track_safe(
                 let blk = if has_cc1 || has_cc11 { f >> 6 } else { 0 };
                 if blk != last_blk {
                     last_blk = blk;
-                    let cc1_val = if has_cc1 {
+                    let raw_cc1 = if has_cc1 {
                         cc1_blocks[blk.clamp(0, num_cc1 - 1) as usize]
                     } else {
                         96.0f32
                     };
-                    let cc11_val = if has_cc11 {
+                    let raw_cc11 = if has_cc11 {
                         cc11_blocks[blk.clamp(0, num_cc11 - 1) as usize]
                     } else {
                         116.0f32
                     };
-                    cc1_norm = clampf(cc1_val / 127.0f32, 0.0f32, 1.0f32);
-                    cc11_norm = clampf(cc11_val / 127.0f32, 0.0f32, 1.0f32);
+                    let cc1_val = clampf(raw_cc1, 0.0f32, 127.0f32);
+                    let cc11_val = clampf(raw_cc11, 0.0f32, 127.0f32);
+                    cc1_norm = cc1_val / 127.0f32;
+                    cc11_norm = cc11_val / 127.0f32;
                     cc1_xf = calc_xf(
                         cc1_val,
                         reg.xfin_locc1,
@@ -533,8 +552,9 @@ fn render_sfz_track_safe(
                         reg.xfout_locc1,
                         reg.xfout_hicc1,
                     );
-                    cc1_gain = if reg.gain_cc1_db != 0.0f32 {
-                        10.0f32.powf((reg.gain_cc1_db * cc1_norm) / 20.0f32)
+                    let safe_gain_cc1_db = clampf(reg.gain_cc1_db, -144.0f32, 48.0f32);
+                    cc1_gain = if safe_gain_cc1_db != 0.0f32 {
+                        10.0f32.powf((safe_gain_cc1_db * cc1_norm) / 20.0f32)
                     } else {
                         1.0f32
                     };
@@ -630,6 +650,13 @@ fn render_sfz_track_safe(
                     lp_a = 1.0f32 - (-2.0f32 * PI_F * fc * inv_out_sr_f).exp();
                 }
 
+                if !s_l.is_finite() {
+                    s_l = 0.0f32;
+                }
+                if !s_r.is_finite() {
+                    s_r = 0.0f32;
+                }
+
                 lp1_l = flush_denormal(lerpf(lp1_l, s_l, lp_a));
                 lp1_r = flush_denormal(lerpf(lp1_r, s_r, lp_a));
                 if has_sfz_filter && reg.fil_poles >= 2 {
@@ -679,9 +706,16 @@ pub unsafe extern "C" fn render_sfz_track(
         || regions.is_null()
         || events.is_null()
         || out_stereo.is_null()
+        || !is_aligned(samples)
+        || !is_aligned(regions)
+        || !is_aligned(events)
+        || !is_aligned(out_stereo)
         || num_samples <= 0
+        || num_samples > MAX_FFI_SAMPLES
         || num_regions <= 0
+        || num_regions > MAX_FFI_REGIONS
         || num_events <= 0
+        || num_events > MAX_FFI_EVENTS
         || total_frames <= 0
         || total_frames > i32::MAX / 2
         || out_sr <= 0
@@ -690,16 +724,23 @@ pub unsafe extern "C" fn render_sfz_track(
         return;
     }
 
+    let max_needed_blocks = (total_frames >> 6).saturating_add(2);
+    let eff_blocks = if num_blocks > 0 {
+        num_blocks.min(max_needed_blocks) as usize
+    } else {
+        0
+    };
+
     let sample_slice = slice::from_raw_parts(samples, num_samples as usize);
     let region_slice = slice::from_raw_parts(regions, num_regions as usize);
     let event_slice = slice::from_raw_parts(events, num_events as usize);
-    let cc1_slice = if !cc1_blocks.is_null() && num_blocks > 0 {
-        slice::from_raw_parts(cc1_blocks, num_blocks as usize)
+    let cc1_slice = if !cc1_blocks.is_null() && eff_blocks > 0 && is_aligned(cc1_blocks) {
+        slice::from_raw_parts(cc1_blocks, eff_blocks)
     } else {
         &[]
     };
-    let cc11_slice = if !cc11_blocks.is_null() && num_blocks > 0 {
-        slice::from_raw_parts(cc11_blocks, num_blocks as usize)
+    let cc11_slice = if !cc11_blocks.is_null() && eff_blocks > 0 && is_aligned(cc11_blocks) {
+        slice::from_raw_parts(cc11_blocks, eff_blocks)
     } else {
         &[]
     };
@@ -965,5 +1006,121 @@ mod tests {
             );
         }
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn test_loop_overflow_nan_sample_and_nan_cc_safety() {
+        let sr = 48_000i32;
+        let mut wav = vec![0.4f32; (sr as usize) * 2];
+        // Inject a NaN sample early in the buffer to verify IIR filter state is not permanently poisoned
+        wav[200] = f32::NAN;
+        wav[201] = f32::INFINITY;
+
+        let sb = SampleBuf {
+            data: wav.as_ptr(),
+            num_frames: sr,
+            sample_rate: sr,
+            smpl_loop_start: i32::MAX - 10,
+            smpl_loop_end: 1000,
+        };
+        let mut reg = RegionDesc {
+            sample_idx: 0,
+            lokey: 0,
+            hikey: 127,
+            pitch_keycenter: 69,
+            lovel: 0,
+            hivel: 127,
+            seq_pos: 0,
+            seq_len: 0,
+            xfin_lovel: -1.0,
+            xfin_hivel: -1.0,
+            xfout_lovel: -1.0,
+            xfout_hivel: -1.0,
+            xfin_locc1: 20.0,
+            xfin_hicc1: 80.0,
+            xfout_locc1: -1.0,
+            xfout_hicc1: -1.0,
+            tune_cents: 0.0,
+            transpose: 0.0,
+            volume_db: 0.0,
+            gain_cc1_db: 0.0,
+            amp_veltrack: 0.0,
+            pan: 0.0,
+            offset: 0,
+            ampeg_attack: 0.005,
+            ampeg_vel2attack: 0.0,
+            ampeg_hold: 0.0,
+            ampeg_decay: 1.0,
+            ampeg_sustain: 1.0,
+            ampeg_release: 0.1,
+            loop_mode: 2,
+            loop_start: i32::MAX - 50,
+            loop_end: 1000,
+            cutoff_hz: 6000.0,
+            cutoff_cc1_hz: 0.0,
+            fil_veltrack_hz: 0.0,
+            fil_keycenter: 60,
+            fil_keytrack: 0.0,
+            fil_poles: 2,
+        };
+        let ev = VoiceEvent {
+            start_frame: 0,
+            release_frame: 20_000,
+            midi_note: 69,
+            velocity: 100,
+            desk_detune_cents: 0.0,
+            desk_pan: 0.0,
+            desk_gain: 1.0,
+            vib_rate_hz: 0.0,
+            vib_depth_cents: 0.0,
+            vib_delay_sec: 10.0,
+            vib_phase0: 0.0,
+            rr_index: i32::MAX,
+        };
+        let num_blocks = ((sr + 63) / 64) as usize;
+        // NaN CC1 must clamp to 0.0 and produce silence under xfin_locc1=20..80
+        let cc1_nan = vec![f32::NAN; num_blocks];
+        let mut out = vec![0.0f32; (sr as usize) * 2];
+        unsafe {
+            render_sfz_track(
+                &sb,
+                1,
+                &reg,
+                1,
+                &ev,
+                1,
+                cc1_nan.as_ptr(),
+                std::ptr::null(),
+                num_blocks as i32,
+                out.as_mut_ptr(),
+                sr,
+                sr,
+            );
+        }
+        assert!(out.iter().all(|&v| v == 0.0));
+
+        // Valid CC1 with NaN sample must recover cleanly (non-zero finite audio after frame 400)
+        reg.xfin_locc1 = -1.0;
+        reg.xfin_hicc1 = -1.0;
+        out.fill(0.0);
+        unsafe {
+            render_sfz_track(
+                &sb,
+                1,
+                &reg,
+                1,
+                &ev,
+                1,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr(),
+                sr,
+                sr,
+            );
+        }
+        assert!(out.iter().all(|v| v.is_finite()));
+        let late_peak = out[2000..10000].iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(late_peak > 0.1, "IIR filter stayed poisoned after NaN sample: late_peak={late_peak}");
     }
 }

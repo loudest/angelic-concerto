@@ -11,6 +11,7 @@ with named presets:
 """
 
 import copy
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -116,6 +117,8 @@ def parse_symphony_size(value: Optional[Union[int, str]] = None) -> Tuple[int, s
         raise ValueError("symphony_size cannot be a boolean.")
 
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"symphony_size must be finite (got {value}).")
         n = int(round(value))
         if abs(float(value) - float(n)) > 1e-6:
             raise ValueError(f"symphony_size must be a whole number of musicians (got {value}).")
@@ -136,7 +139,7 @@ def parse_symphony_size(value: Optional[Union[int, str]] = None) -> Tuple[int, s
             canon = _SIZE_ALIASES[key]
             return SYMPHONY_SIZE_PRESETS[canon], canon
         # Accept strings like "100", "large=100", "75-piece", "120p", "48 musicians"
-        m = re.match(r"^(?:[a-z_-]+\s*=\s*)?(\d+)[\s-]*(?:p|pc|piece|pieces|person|musicians?|players?)?$", raw)
+        m = re.match(r"^(?:[a-z_-]{1,32}\s*=\s*)?(\d{1,6})[\s-]*(?:p|pc|piece|pieces|person|musicians?|players?)?$", raw)
         if m:
             return parse_symphony_size(int(m.group(1)))
         raise ValueError(

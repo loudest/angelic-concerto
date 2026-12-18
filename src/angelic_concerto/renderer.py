@@ -2,11 +2,11 @@
 
 import concurrent.futures
 import ctypes
-import json
 import math
 import os
 import platform
 import random
+import threading
 import time
 from typing import Dict, Optional
 import numpy as np
@@ -14,9 +14,17 @@ import soundfile as sf
 from scipy.signal import butter, sosfilt
 
 from .acoustics import apply_hall_convolution, build_concert_hall_irs
-from .sfz_parser import load_sample_cached, parse_sfz
+from .sfz_parser import MAX_SAMPLE_FRAMES, load_sample_cached, parse_sfz
 from .symphony_size import scale_score_for_symphony_size
-from .validator import MAX_DESKS, MAX_SCORE_TOTAL_SAMPLES, safe_child_path, safe_stem_filename
+from .validator import (
+    MAX_DESKS,
+    MAX_SCORE_TOTAL_SAMPLES,
+    MAX_SCORE_TRACKS,
+    MAX_VOICE_EVENTS_PER_TRACK,
+    load_json_bounded,
+    safe_child_path,
+    safe_stem_filename,
+)
 
 # Musical role-based headroom, stage-ER scaling, and Mid/Side stereo width profiles.
 # "ensemble" preserves 100% exact legacy `target_db` normalization for backwards compatibility;
@@ -106,6 +114,7 @@ class VoiceEventC(ctypes.Structure):
 
 _LIBS: Dict[str, ctypes.CDLL] = {}
 _LIB_PATHS: Dict[str, str] = {}
+_LIBS_LOCK = threading.Lock()
 
 ENGINE_BACKEND_PRIORITY = ("rust", "go", "cpp")
 VALID_ENGINE_BACKENDS = ("auto", "rust", "rs", "go", "golang", "cpp", "cpp20")
@@ -171,28 +180,29 @@ def get_native_lib(backend: Optional[str] = None):
     """Load and cache the native SFZ DSP shared library (`auto` prefers Rust > Go > C++20)."""
     norm = _normalize_backend(backend)
     path = _find_native_lib(norm)
-    if path not in _LIBS:
-        lib = ctypes.CDLL(path)
-        lib.render_sfz_track.argtypes = [
-            ctypes.POINTER(SampleBufC), ctypes.c_int32,
-            ctypes.POINTER(RegionDescC), ctypes.c_int32,
-            ctypes.POINTER(VoiceEventC), ctypes.c_int32,
-            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
-            ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32,
-        ]
-        lib.render_sfz_track.restype = None
-        if hasattr(lib, "engine_cpp_standard"):
-            lib.engine_cpp_standard.argtypes = []
-            lib.engine_cpp_standard.restype = ctypes.c_int32
-        if hasattr(lib, "engine_backend_id"):
-            lib.engine_backend_id.argtypes = []
-            lib.engine_backend_id.restype = ctypes.c_int32
-        if hasattr(lib, "engine_backend_name"):
-            lib.engine_backend_name.argtypes = []
-            lib.engine_backend_name.restype = ctypes.c_char_p
-        _LIBS[path] = lib
-        _LIB_PATHS[path] = path
-    return _LIBS[path]
+    with _LIBS_LOCK:
+        if path not in _LIBS:
+            lib = ctypes.CDLL(path)
+            lib.render_sfz_track.argtypes = [
+                ctypes.POINTER(SampleBufC), ctypes.c_int32,
+                ctypes.POINTER(RegionDescC), ctypes.c_int32,
+                ctypes.POINTER(VoiceEventC), ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32,
+            ]
+            lib.render_sfz_track.restype = None
+            if hasattr(lib, "engine_cpp_standard"):
+                lib.engine_cpp_standard.argtypes = []
+                lib.engine_cpp_standard.restype = ctypes.c_int32
+            if hasattr(lib, "engine_backend_id"):
+                lib.engine_backend_id.argtypes = []
+                lib.engine_backend_id.restype = ctypes.c_int32
+            if hasattr(lib, "engine_backend_name"):
+                lib.engine_backend_name.argtypes = []
+                lib.engine_backend_name.restype = ctypes.c_char_p
+            _LIBS[path] = lib
+            _LIB_PATHS[path] = path
+        return _LIBS[path]
 
 
 def get_engine_backend_info(backend: Optional[str] = None) -> Dict[str, Optional[object]]:
@@ -234,19 +244,32 @@ def resolve_sso_dir(explicit_dir: str = None) -> str:
 
 
 MAX_SFZ_FILES_PER_TRACK = 32
-MAX_VOICE_EVENTS_PER_TRACK = 500000
+MAX_CC_POINTS = 1_000_000
 
 
 def build_cc_curve(cc_points, total_frames: int, default_val: float = 96.0) -> np.ndarray:
+    if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES:
+        raise ValueError(f"Invalid total_frames for CC curve: {total_frames}")
     num_blocks = (total_frames + 63) // 64
-    safe_default = float(default_val) if math.isfinite(float(default_val)) else 96.0
+    try:
+        df = float(default_val)
+    except (TypeError, ValueError, OverflowError):
+        df = 96.0
+    safe_default = max(0.0, min(127.0, df)) if math.isfinite(df) else 96.0
     if not cc_points:
         return np.full(num_blocks, safe_default, dtype=np.float32)
-    pts = [
-        (float(p[0]), float(p[1]))
-        for p in cc_points
-        if math.isfinite(float(p[0])) and math.isfinite(float(p[1]))
-    ]
+    if len(cc_points) > MAX_CC_POINTS:
+        raise ValueError(f"CC curve exceeds maximum point count ({len(cc_points)} > {MAX_CC_POINTS}).")
+    pts = []
+    for p in cc_points:
+        if not isinstance(p, (list, tuple)) or len(p) < 2:
+            continue
+        try:
+            x, y = float(p[0]), float(p[1])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(x) and math.isfinite(y):
+            pts.append((x, y))
     if not pts:
         return np.full(num_blocks, safe_default, dtype=np.float32)
     pts.sort(key=lambda x: x[0])
@@ -261,7 +284,7 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
                      backend: Optional[str] = None):
     """Render one multi-desk symphonic stem via native Rust/Go/C++20 engine + 5-tier concert hall convolution."""
     t0 = time.time()
-    if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
+    if total_frames < 64 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
         raise ValueError(f"Invalid total_frames for rendering: {total_frames}")
     if sr < 8000 or sr > 384000:
         raise ValueError(f"Invalid sample rate for rendering: {sr}")
@@ -270,13 +293,31 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     fname = safe_stem_filename(tcfg["filename"])
     out_path = safe_child_path(out_dir, fname, allow_abs_within_base=False)
 
+    desks = int(tcfg.get("desks", 1))
+    if not (1 <= desks <= MAX_DESKS):
+        raise ValueError(f"Track '{fname}' desks={desks} out of allowed range [1, {MAX_DESKS}].")
+    notes = tcfg["notes"]
+    if not isinstance(notes, list):
+        raise ValueError(f"Track '{fname}' notes must be a list.")
+    if len(notes) * desks > MAX_VOICE_EVENTS_PER_TRACK:
+        raise ValueError(
+            f"Track '{fname}' exceeds maximum voice event limit ({len(notes) * desks} > {MAX_VOICE_EVENTS_PER_TRACK})."
+        )
+
     sfz_list = tcfg["sfz_files"]
     if not isinstance(sfz_list, list) or len(sfz_list) > MAX_SFZ_FILES_PER_TRACK:
         raise ValueError(f"Track '{fname}' has invalid sfz_files count (max {MAX_SFZ_FILES_PER_TRACK}).")
     all_regions = []
     default_cc1 = 96.0
     for item in sfz_list:
-        rel, gdb = (item[0], float(item[1])) if isinstance(item, (list, tuple)) else (item, 0.0)
+        if isinstance(item, (list, tuple)):
+            if len(item) < 2:
+                raise ValueError(f"Track '{fname}' has malformed sfz_files tuple: {item!r}")
+            rel, gdb = item[0], float(item[1])
+            if not math.isfinite(gdb):
+                raise ValueError(f"Track '{fname}' has non-finite SFZ gain_db: {gdb}")
+        else:
+            rel, gdb = item, 0.0
         full_p = safe_child_path(sso_dir, rel, allow_abs_within_base=True)
         regs, d_cc1 = parse_sfz(full_p, extra_gain_db=gdb, allowed_root=sso_dir)
         all_regions.extend(regs)
@@ -285,7 +326,6 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     if not all_regions:
         raise RuntimeError(f"No SFZ regions loaded for {fname}: {tcfg['sfz_files']}")
 
-    notes = tcfg["notes"]
     used_pitches = set(int(n[2]) for n in notes)
     active_regions = [r for r in all_regions if any(r["lokey"] <= p <= r["hikey"] for p in used_pitches)]
 
@@ -311,13 +351,21 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     off_ovr = tcfg.get("offset_override")
     auto_loop = bool(tcfg.get("auto_sustain_loop", False))
     veltrack_ovr = tcfg.get("veltrack_override")
-    for oname, oval in (
-        ("attack_override", atk_ovr),
-        ("release_override", rel_ovr),
-        ("veltrack_override", veltrack_ovr),
+    for oname, oval, lo_b, hi_b in (
+        ("attack_override", atk_ovr, 0.0, 60.0),
+        ("release_override", rel_ovr, 0.0, 120.0),
+        ("veltrack_override", veltrack_ovr, 0.0, 100.0),
     ):
-        if oval is not None and not math.isfinite(float(oval)):
-            raise ValueError(f"Track '{fname}' has non-finite override {oname}={oval}")
+        if oval is not None:
+            fv = float(oval)
+            if not math.isfinite(fv) or not (lo_b <= fv <= hi_b):
+                raise ValueError(f"Track '{fname}' override {oname}={oval} out of range [{lo_b}, {hi_b}].")
+    if off_ovr is not None:
+        if isinstance(off_ovr, bool) or not math.isfinite(float(off_ovr)):
+            raise ValueError(f"Track '{fname}' has invalid offset_override={off_ovr}")
+        off_ovr = int(off_ovr)
+        if not (0 <= off_ovr <= MAX_SAMPLE_FRAMES):
+            raise ValueError(f"Track '{fname}' offset_override={off_ovr} out of range [0, {MAX_SAMPLE_FRAMES}].")
 
     c_regions = (RegionDescC * len(active_regions))()
     for i, r in enumerate(active_regions):
@@ -345,13 +393,6 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
             fil_keytrack=r["fil_keytrack"], fil_poles=r["fil_poles"],
         )
 
-    desks = int(tcfg.get("desks", 1))
-    if not (1 <= desks <= MAX_DESKS):
-        raise ValueError(f"Track '{fname}' desks={desks} out of allowed range [1, {MAX_DESKS}].")
-    if len(notes) * desks > MAX_VOICE_EVENTS_PER_TRACK:
-        raise ValueError(
-            f"Track '{fname}' exceeds maximum voice event limit ({len(notes) * desks} > {MAX_VOICE_EVENTS_PER_TRACK})."
-        )
     base_pan = float(tcfg.get("pan", 0.0))
     pan_spread = float(tcfg.get("pan_spread", 0.16))
     timing_ms = float(tcfg.get("timing_ms", 10.0))
@@ -359,12 +400,17 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     vib_rate = float(tcfg.get("vib_rate", 5.2))
     vib_depth = float(tcfg.get("vib_depth", 0.0))
     vib_delay = float(tcfg.get("vib_delay", 0.24))
-    for pname, pval in (
-        ("pan", base_pan), ("pan_spread", pan_spread), ("timing_ms", timing_ms),
-        ("detune_cents", detune_c), ("vib_rate", vib_rate), ("vib_depth", vib_depth), ("vib_delay", vib_delay),
+    for pname, pval, lo_p, hi_p in (
+        ("pan", base_pan, -1.0, 1.0),
+        ("pan_spread", pan_spread, 0.0, 2.0),
+        ("timing_ms", timing_ms, 0.0, 1000.0),
+        ("detune_cents", detune_c, -1200.0, 1200.0),
+        ("vib_rate", vib_rate, 0.0, 50.0),
+        ("vib_depth", vib_depth, 0.0, 600.0),
+        ("vib_delay", vib_delay, 0.0, 60.0),
     ):
-        if not math.isfinite(pval):
-            raise ValueError(f"Track '{fname}' has non-finite parameter {pname}={pval}")
+        if not math.isfinite(pval) or not (lo_p <= pval <= hi_p):
+            raise ValueError(f"Track '{fname}' parameter {pname}={pval} out of range [{lo_p}, {hi_p}].")
 
     rng = random.Random(sum(ord(ch) * (idx + 1) for idx, ch in enumerate(fname)) & 0xFFFFFFFF)
     desk_gain = 1.0 / math.sqrt(float(desks))
@@ -418,8 +464,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
     raw_wet_scale = tcfg.get("hall_wet_scale")
     hall_wet_scale = float(raw_wet_scale if raw_wet_scale is not None else (role_profile["hall_wet_scale"] or 1.0))
-    if not math.isfinite(hall_wet_scale) or hall_wet_scale < 0.0:
-        raise ValueError(f"Track '{fname}' has invalid hall_wet_scale={hall_wet_scale}")
+    if not math.isfinite(hall_wet_scale) or not (0.0 <= hall_wet_scale <= 10.0):
+        raise ValueError(f"Track '{fname}' has invalid hall_wet_scale={hall_wet_scale} (expected [0, 10]).")
     out_buf = apply_hall_convolution(
         out_buf,
         tcfg.get("hall_tier", "mid_winds_keys"),
@@ -431,8 +477,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     # Subtle Mid/Side stereo imaging refinement per musical role (no-op for width == 1.0)
     raw_width = tcfg.get("stereo_width")
     stereo_width = float(raw_width if raw_width is not None else (role_profile["stereo_width"] or 1.0))
-    if not math.isfinite(stereo_width) or stereo_width < 0.0:
-        raise ValueError(f"Track '{fname}' has invalid stereo_width={stereo_width}")
+    if not math.isfinite(stereo_width) or not (0.0 <= stereo_width <= 4.0):
+        raise ValueError(f"Track '{fname}' has invalid stereo_width={stereo_width} (expected [0, 4]).")
     if abs(stereo_width - 1.0) > 1e-4:
         mid = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
         side = 0.5 * (out_buf[:, 0] - out_buf[:, 1]) * stereo_width
@@ -450,8 +496,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
 
     peak = float(np.max(np.abs(out_buf)))
     target_db = float(tcfg.get("target_db", -5.5))
-    if not math.isfinite(target_db):
-        raise ValueError(f"Track '{fname}' has non-finite target_db={target_db}")
+    if not math.isfinite(target_db) or not (-96.0 <= target_db <= 6.0):
+        raise ValueError(f"Track '{fname}' target_db={target_db} out of range [-96, 6].")
     normalize_exact = bool(tcfg.get("normalize_exact", False))
 
     role_ceiling = role_profile.get("ceiling_db")
@@ -463,8 +509,11 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     max_gain_db = tcfg.get("max_gain_db")
     if max_gain_db is None:
         max_gain_db = role_profile.get("max_gain_db")
-    if max_gain_db is not None and not math.isfinite(float(max_gain_db)):
-        raise ValueError(f"Track '{fname}' has non-finite max_gain_db={max_gain_db}")
+    if max_gain_db is not None:
+        mg_f = float(max_gain_db)
+        if not math.isfinite(mg_f) or not (-96.0 <= mg_f <= 60.0):
+            raise ValueError(f"Track '{fname}' max_gain_db={max_gain_db} out of range [-96, 60].")
+        max_gain_db = mg_f
     if peak > 1e-6:
         desired_gain = (10.0 ** (effective_target_db / 20.0)) / peak
         if max_gain_db is not None and not normalize_exact:
@@ -484,30 +533,35 @@ def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
                  symphony_size=None):
     """Render all (or selected) tracks in a score JSON into 48 kHz / 24-bit stereo stems."""
     t_all = time.time()
-    with open(score_json_path, "r") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     if symphony_size is not None:
         spec = scale_score_for_symphony_size(spec, symphony_size)
 
     sr = int(spec["sample_rate"])
     total_frames = int(spec["total_samples"])
-    if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
+    if total_frames < 64 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
         raise ValueError(f"Invalid total_samples in score: {total_frames}")
     if sr < 8000 or sr > 384000:
         raise ValueError(f"Invalid sample_rate in score: {sr}")
-    stem_dir = out_dir or spec.get("out_dir") or os.path.join(os.path.dirname(score_json_path), "stems")
+    # Never trust an arbitrary `out_dir` path embedded inside an untrusted score.json.
+    stem_dir = out_dir or os.path.join(os.path.dirname(os.path.abspath(score_json_path)), "stems")
     os.makedirs(stem_dir, exist_ok=True)
     sso_root = resolve_sso_dir(sso_dir)
 
     tracks = spec["tracks"]
+    if not isinstance(tracks, list) or len(tracks) > MAX_SCORE_TRACKS:
+        raise ValueError(f"Invalid tracks list in score (max {MAX_SCORE_TRACKS}).")
     if only_tracks:
         allow = set(only_tracks)
         tracks = [t for t in tracks if t["filename"] in allow]
 
     binfo = get_engine_backend_info(backend=backend)
     hall_irs = build_concert_hall_irs(sr)
-    workers = min(max_workers, os.cpu_count() or 4, max(1, len(tracks)))
+    safe_max_workers = max(1, min(int(max_workers), 64))
+    workers = min(safe_max_workers, os.cpu_count() or 4, max(1, len(tracks)))
     sz_info = spec.get("symphony_size")
     sz_tag = f", {sz_info['musicians']}-piece {sz_info['tier']}" if isinstance(sz_info, dict) and "musicians" in sz_info else ""
     print(f"Rendering {len(tracks)} real symphonic stems via [{binfo['backend']}]{sz_tag} ({workers} threads, {total_frames/sr:.1f}s @ {sr} Hz)...")

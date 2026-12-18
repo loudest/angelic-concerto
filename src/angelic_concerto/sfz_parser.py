@@ -4,6 +4,7 @@ from collections import OrderedDict
 import math
 import os
 import re
+import stat
 import struct
 import threading
 import numpy as np
@@ -19,6 +20,8 @@ NOTE_OFFSETS = {
 
 MAX_SAMPLE_CACHE_BYTES = 1024 * 1024 * 1024  # 1 GiB LRU cap
 MAX_SAMPLE_FRAMES = 48000 * 600              # 10 min per individual sample file
+MAX_SAMPLE_CHANNELS = 8                      # Prevent multi-channel FLAC/WAV decompression OOM
+MAX_SFZ_FILE_BYTES = 8 * 1024 * 1024         # 8 MiB max single SFZ file size
 MAX_SFZ_DEPTH = 12
 MAX_SFZ_DEFINES = 256
 MAX_SFZ_DEFINE_LEN = 512
@@ -30,9 +33,11 @@ MAX_RIFF_CHUNKS = 4096
 
 
 def _safe_sfz_float(val, default: float = 0.0, lo: float = -1e6, hi: float = 1e6) -> float:
+    if isinstance(val, bool):
+        return default
     try:
         f = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if not math.isfinite(f):
         return default
@@ -40,9 +45,13 @@ def _safe_sfz_float(val, default: float = 0.0, lo: float = -1e6, hi: float = 1e6
 
 
 def _safe_sfz_int32(val, default: int = 0, lo: int = -(2**31), hi: int = 2**31 - 1) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return max(lo, min(hi, val))
     try:
         f = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if not math.isfinite(f):
         return default
@@ -64,14 +73,14 @@ def clear_sample_cache() -> None:
 def parse_note(val) -> int:
     """Convert scientific pitch note name (C4 = 60) or MIDI integer string to int."""
     s = str(val).strip().lower()
-    if re.fullmatch(r"-?\d+", s):
-        return int(s)
-    m = re.fullmatch(r"([a-g][#b]?)(-?\d+)", s)
+    if re.fullmatch(r"-?\d{1,4}", s):
+        return max(0, min(127, int(s)))
+    m = re.fullmatch(r"([a-g][#b]?)(-?\d{1,3})", s)
     if not m:
         return 60
     pc = NOTE_OFFSETS.get(m.group(1), 0)
     octv = int(m.group(2))
-    return (octv + 1) * 12 + pc
+    return max(0, min(127, (octv + 1) * 12 + pc))
 
 
 def read_wav_smpl_loop(path: str):
@@ -121,14 +130,22 @@ def load_sample_cached(abs_path: str):
         if key in _SAMPLE_CACHE:
             _SAMPLE_CACHE.move_to_end(key)
             return _SAMPLE_CACHE[key]
+    if not os.path.isfile(key):
+        raise FileNotFoundError(f"Audio sample file not found: {key}")
     info = sf.info(key)
     if info.frames <= 0 or info.frames > MAX_SAMPLE_FRAMES:
         raise ValueError(f"Audio sample frame count out of bounds ({info.frames} frames): {key}")
-    data, sr = sf.read(key, dtype="float32", always_2d=True)
+    if info.channels <= 0 or info.channels > MAX_SAMPLE_CHANNELS:
+        raise ValueError(f"Audio sample channel count out of bounds ({info.channels} channels): {key}")
+    if info.samplerate < 8000 or info.samplerate > 384000:
+        raise ValueError(f"Audio sample rate out of bounds ({info.samplerate} Hz): {key}")
+    data, sr = sf.read(key, frames=info.frames, dtype="float32", always_2d=True)
     if data.shape[1] == 1:
         data = np.repeat(data, 2, axis=1)
     elif data.shape[1] > 2:
         data = data[:, :2]
+    if not np.isfinite(data).all():
+        data = np.nan_to_num(data, nan=0.0, posinf=0.0, neginf=0.0)
     data = np.ascontiguousarray(data, dtype=np.float32)
     l_start, l_end = read_wav_smpl_loop(key)
     entry = (data, int(sr), int(l_start), int(l_end))
@@ -165,10 +182,19 @@ def _preprocess_sfz(path: str, defines=None, depth: int = 0, allowed_root: str =
     confine_root = os.path.realpath(allowed_root) if allowed_root is not None else os.path.realpath(base_dir)
     safe_child_path(confine_root, abs_path, allow_abs_within_base=True)
 
+    st = os.stat(abs_path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"SFZ path is not a regular file: {abs_path!r}")
+    if st.st_size > MAX_SFZ_FILE_BYTES:
+        raise ValueError(f"SFZ file exceeds maximum allowed size ({st.st_size} > {MAX_SFZ_FILE_BYTES} bytes).")
+
     out_lines = []
     macro_re = _compile_define_regex(defines)
     with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
-        for raw in f:
+        while True:
+            raw = f.readline(MAX_SFZ_LINE_LEN + 1)
+            if not raw:
+                break
             if len(raw) > MAX_SFZ_LINE_LEN:
                 raise ValueError(f"SFZ line exceeds maximum allowed length ({MAX_SFZ_LINE_LEN} chars).")
             line = raw.split("//", 1)[0].strip()
@@ -277,8 +303,10 @@ def parse_sfz(sfz_path: str, extra_gain_db: float = 0.0, allowed_root: str = Non
     flush_region()
 
     default_path = control.get("default_path", "").replace("\\", "/")
-    if default_path and (os.path.isabs(default_path) or "\x00" in default_path):
-        raise ValueError(f"SFZ default_path absolute path not permitted: {default_path!r}")
+    if default_path:
+        if os.path.isabs(default_path) or "\x00" in default_path:
+            raise ValueError(f"SFZ default_path absolute path not permitted: {default_path!r}")
+        safe_child_path(confine_root, os.path.normpath(os.path.join(root_dir, default_path)), allow_abs_within_base=True)
     default_cc1 = _safe_sfz_float(control.get("set_cc1", 96.0), default=96.0, lo=0.0, hi=127.0)
 
     regions = []

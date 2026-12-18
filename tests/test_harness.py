@@ -1682,7 +1682,8 @@ class TestAngelicConcertoHarness(unittest.TestCase):
             mod.compose(sc_path)
             mid_path = os.path.join(tmp, "aeterna.mid")
             export_midi(sc_path, mid_path)
-            raw_mid = open(mid_path, "rb").read()
+            with open(mid_path, "rb") as mf:
+                raw_mid = mf.read()
             self.assertIn(b"\xFF\x21\x01\x00", raw_mid)
             self.assertIn(b"\xFF\x21\x01\x01", raw_mid)
 
@@ -1832,6 +1833,308 @@ class TestAngelicConcertoHarness(unittest.TestCase):
                         for alias in node.names:
                             if alias.name != "*":
                                 self.assertTrue(hasattr(mod, alias.name), f"Missing {alias.name} in {node.module} ({md})")
+
+    def test_security_pass3_native_loop_overflow_nan_sample_and_cc_xf(self):
+        """Verify Rust, Go, and C++20 block int32 loop wraparound, NaN CC crossfade bypass, NaN PCM filter poisoning, and oversized FFI counts."""
+        import ctypes
+        from angelic_concerto.renderer import RegionDescC, SampleBufC, VoiceEventC
+
+        sr = 48000
+        wav = np.full((sr, 2), 0.4, dtype=np.float32)
+        wav[100, 0] = float("nan")
+        wav[100, 1] = float("inf")
+        sb = SampleBufC(
+            data=wav.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            num_frames=sr, sample_rate=sr,
+            smpl_loop_start=2**31 - 10, smpl_loop_end=1000,
+        )
+        reg = RegionDescC(
+            sample_idx=0, lokey=0, hikey=127, pitch_keycenter=69, lovel=0, hivel=127,
+            seq_pos=0, seq_len=0,
+            xfin_lovel=-1.0, xfin_hivel=-1.0, xfout_lovel=-1.0, xfout_hivel=-1.0,
+            xfin_locc1=20.0, xfin_hicc1=80.0, xfout_locc1=-1.0, xfout_hicc1=-1.0,
+            tune_cents=0.0, transpose=0.0, volume_db=0.0, gain_cc1_db=0.0,
+            amp_veltrack=0.0, pan=0.0, offset=0,
+            ampeg_attack=0.005, ampeg_vel2attack=0.0, ampeg_hold=0.0,
+            ampeg_decay=1.0, ampeg_sustain=1.0, ampeg_release=0.1,
+            loop_mode=2, loop_start=2**31 - 50, loop_end=1000,
+            cutoff_hz=6000.0, cutoff_cc1_hz=0.0, fil_veltrack_hz=0.0,
+            fil_keycenter=60, fil_keytrack=0.0, fil_poles=2,
+        )
+        ev = VoiceEventC(
+            start_frame=0, release_frame=20000, midi_note=69, velocity=100,
+            desk_detune_cents=0.0, desk_pan=0.0, desk_gain=1.0,
+            vib_rate_hz=0.0, vib_depth_cents=0.0, vib_delay_sec=10.0,
+            vib_phase0=0.0, rr_index=2**31 - 1,
+        )
+        num_blocks = (sr + 63) // 64
+        cc1_nan = np.full(num_blocks, float("nan"), dtype=np.float32)
+        null_f = ctypes.POINTER(ctypes.c_float)()
+
+        for be in ("rust", "go", "cpp"):
+            try:
+                lib = get_native_lib(backend=be)
+            except FileNotFoundError:
+                continue
+
+            # 1. NaN CC1 must clamp to 0.0 -> silence under xfin_locc1=20..80
+            out = np.zeros((sr, 2), dtype=np.float32)
+            lib.render_sfz_track(
+                ctypes.byref(sb), 1, ctypes.byref(reg), 1, ctypes.byref(ev), 1,
+                cc1_nan.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), null_f, num_blocks,
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), sr, sr,
+            )
+            self.assertTrue(np.all(out == 0.0), f"NaN CC1 bypassed crossfade in backend={be}")
+
+            # 2. NaN/Inf in PCM buffer must not permanently poison IIR filter registers
+            reg.xfin_locc1 = -1.0
+            reg.xfin_hicc1 = -1.0
+            out.fill(0.0)
+            lib.render_sfz_track(
+                ctypes.byref(sb), 1, ctypes.byref(reg), 1, ctypes.byref(ev), 1,
+                null_f, null_f, 0,
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), sr, sr,
+            )
+            self.assertTrue(np.isfinite(out).all(), f"Non-finite output from backend={be}")
+            self.assertGreater(float(np.max(np.abs(out[2000:10000]))), 0.1, f"IIR poisoned in backend={be}")
+            reg.xfin_locc1 = 20.0
+            reg.xfin_hicc1 = 80.0
+
+            # 3. Excessive FFI counts must return early without allocating or crashing
+            out.fill(0.0)
+            lib.render_sfz_track(
+                ctypes.byref(sb), 100000, ctypes.byref(reg), 1, ctypes.byref(ev), 1,
+                null_f, null_f, 0,
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), sr, sr,
+            )
+            self.assertTrue(np.all(out == 0.0))
+
+    def test_security_pass3_audio_bombs_sfz_limits_and_renderer_hardening(self):
+        """Verify multi-channel audio caps, NaN PCM scrubbing, SFZ parse_note overflow guard, and score out_dir isolation."""
+        from angelic_concerto.renderer import render_one_track, render_score
+        from angelic_concerto.sfz_parser import clear_sample_cache, load_sample_cached, parse_note
+
+        # Oversized digit string in parse_note must never raise OverflowError or ValueError
+        self.assertEqual(parse_note("9" * 500), 60)
+        self.assertEqual(parse_note("C" + "9" * 500), 60)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Multi-channel (> 8 ch) WAV rejected by sample loader & QC
+            multi_ch_wav = os.path.join(tmp, "16ch.wav")
+            sf.write(multi_ch_wav, np.zeros((1024, 16), dtype=np.float32), 48000, subtype="PCM_16")
+            with self.assertRaises(ValueError):
+                load_sample_cached(multi_ch_wav)
+            with self.assertRaises(ValueError):
+                analyze_master(multi_ch_wav)
+
+            # 2. Float32 WAV containing NaN/Inf is scrubbed to finite values on load
+            nan_wav = os.path.join(tmp, "nan_f32.wav")
+            arr_nan = np.full((1024, 2), 0.2, dtype=np.float32)
+            arr_nan[10, 0] = float("nan")
+            arr_nan[11, 1] = float("inf")
+            sf.write(nan_wav, arr_nan, 48000, subtype="FLOAT")
+            loaded, _, _, _ = load_sample_cached(nan_wav)
+            self.assertTrue(np.isfinite(loaded).all())
+            clear_sample_cache()
+
+            # 3. SFZ default_path traversal rejected immediately
+            lib_dir = os.path.join(tmp, "lib")
+            os.makedirs(lib_dir, exist_ok=True)
+            bad_dp_sfz = os.path.join(lib_dir, "bad_dp.sfz")
+            with open(bad_dp_sfz, "w", encoding="utf-8") as f:
+                f.write("<control> default_path=../../outside\n<region> sample=a.wav\n")
+            with self.assertRaises(ValueError):
+                parse_sfz(bad_dp_sfz, allowed_root=lib_dir)
+
+            # 4. render_score ignores untrusted embedded out_dir in score.json
+            ok_wav = os.path.join(lib_dir, "ok.wav")
+            sf.write(ok_wav, np.full((4800, 2), 0.1, dtype=np.float32), 48000, subtype="PCM_16")
+            ok_sfz = os.path.join(lib_dir, "ok.sfz")
+            with open(ok_sfz, "w", encoding="utf-8") as f:
+                f.write("<region> sample=ok.wav lokey=0 hikey=127 pitch_keycenter=69\n")
+            forbidden_dir = os.path.join(tmp, "forbidden_out_dir")
+            sc_path = os.path.join(tmp, "untrusted_score.json")
+            with open(sc_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "title": "Test",
+                    "sample_rate": 48000,
+                    "total_samples": 48000,
+                    "out_dir": forbidden_dir,
+                    "tracks": [{
+                        "filename": "01_test.wav",
+                        "sfz_files": ["ok.sfz"],
+                        "notes": [[0, 4800, 69, 100]],
+                    }],
+                }, f)
+            render_score(sc_path, sso_dir=lib_dir, max_workers=0)
+            self.assertFalse(os.path.exists(forbidden_dir))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "stems", "01_test.wav")))
+
+            # 5. render_one_track bounds target_db, max_gain_db, offset_override, stereo_width, timing_ms
+            irs = build_concert_hall_irs(48000)
+            for bad_field in (
+                {"target_db": 1000.0},
+                {"max_gain_db": 1000.0},
+                {"offset_override": -1},
+                {"offset_override": 10**9},
+                {"stereo_width": 50.0},
+                {"timing_ms": 99999.0},
+            ):
+                tcfg = {"filename": "01_test.wav", "sfz_files": ["ok.sfz"], "notes": [[0, 4800, 69, 100]]}
+                tcfg.update(bad_field)
+                with self.assertRaises(ValueError):
+                    render_one_track(tcfg, 48000, 48000, os.path.join(tmp, "stems"), irs, lib_dir)
+
+            # 6. analyze_master clamps negative segment timestamps cleanly
+            neg_sc = os.path.join(tmp, "neg_seg.json")
+            with open(neg_sc, "w", encoding="utf-8") as f:
+                json.dump({
+                    "title": "NegSeg",
+                    "segments": [{"name": "M1", "start_sec": -5.0, "end_sec": 0.5}],
+                }, f)
+            qc_res = analyze_master(ok_wav, score_json_path=neg_sc)
+            self.assertEqual(len(qc_res["sections"]), 1)
+
+    def test_security_pass3_llm_ssrf_redos_validation_midi_and_scripts(self):
+        """Verify SSRF metadata blocks, Gemini path-safe models, ReDoS resistance, NaN score guards, MIDI/XML hygiene, and script safety."""
+        import subprocess
+        import time
+        from angelic_concerto.agent import _extract_json, _validate_api_url, _validate_header_secret, _validate_model_name
+        from angelic_concerto.blueprint_compiler import compile_blueprint_to_score
+        from angelic_concerto.composer import OrchTrack
+        from angelic_concerto.soundcraft_bridge import open_session_in_soundcraft
+        from angelic_concerto.validator import load_json_bounded
+
+        # 1. SSRF metadata / link-local / query / control-char URL blocks
+        for bad_url in (
+            "https://169.254.169.254/latest/meta-data",
+            "https://metadata.google.internal/computeMetadata/v1",
+            "https://[fe80::1]/v1",
+            "https://0.0.0.0/v1",
+            "https://api.openai.com/v1?x=1",
+            "https://api.openai.com/v1#frag",
+            "https://api.openai.com\r\n/v1",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should block URL: {bad_url!r}"):
+                _validate_api_url(bad_url)
+
+        # 2. Gemini path-safe model validation vs OpenAI/LM Studio model validation & header secret check
+        self.assertEqual(_validate_model_name("google/gemma-3-27b", path_safe=False), "google/gemma-3-27b")
+        for bad_gem in ("google/gemma-3-27b", "gemini:evil", "a/b"):
+            with self.assertRaises(ValueError):
+                _validate_model_name(bad_gem, path_safe=True)
+        with self.assertRaises(ValueError):
+            _validate_header_secret("tok\r\nX-Evil: 1", "GEMINI_API_KEY")
+
+        # 3. _extract_json has no quadratic ReDoS on repeated unclosed code fences
+        t0 = time.monotonic()
+        res = _extract_json(("```{" * 2000) + '{"ok": true}')
+        self.assertEqual(res, {"ok": True})
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+        # 4. Agent max_qc_passes bounds
+        ag = AngelicMaestroAgent(provider="local")
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_passes in (0, -1, 99):
+                with self.assertRaises(ValueError):
+                    ag.run("4-minute symphony", tmp, render_audio=False, max_qc_passes=bad_passes)
+
+            # 5. validate_score_payload blocks NaN and non-int notes without crashing
+            nan_score = {
+                "sample_rate": 48000,
+                "total_samples": 48000 * 4,
+                "tracks": [{
+                    "filename": "01_ok.wav",
+                    "notes": [[float("nan"), float("nan"), 60, 100]],
+                }],
+            }
+            errs = validate_score_payload(nan_score)
+            self.assertTrue(any("non-integer" in e.lower() for e in errs))
+
+            # 6. validate_blueprint catches missing mv name, inf symphony_size, and huge melody offsets
+            bad_bp = {
+                "title": "Test",
+                "symphony_size": float("inf"),
+                "movements": [{"bars": 4, "bpm": 80, "style": "pastoral", "chords": ["i"], "melody": [[1e9, 60, 1e9]]}],
+            }
+            bp_errs = validate_blueprint(bad_bp)
+            self.assertGreaterEqual(len(bp_errs), 3)
+            with self.assertRaises(ValueError):
+                compile_blueprint_to_score(bad_bp, os.path.join(tmp, "bad.json"))
+
+            # 7. load_json_bounded rejects NaN constants and oversized files
+            nan_json = os.path.join(tmp, "nan.json")
+            with open(nan_json, "w", encoding="utf-8") as f:
+                f.write('{"a": NaN}')
+            with self.assertRaises(ValueError):
+                load_json_bounded(nan_json)
+            big_json = os.path.join(tmp, "big.json")
+            with open(big_json, "w", encoding="utf-8") as f:
+                f.write('{"x": "' + ("a" * 64) + '"}')
+            with self.assertRaises(ValueError):
+                load_json_bounded(big_json, max_bytes=16)
+
+            # 8. MusicXML strips XML 1.0 control bytes & MIDI rejects extreme BPMs cleanly
+            ctrl_score = os.path.join(tmp, "ctrl.json")
+            with open(ctrl_score, "w", encoding="utf-8") as f:
+                json.dump({
+                    "title": "Symphony\x00\x07\x0BTitle",
+                    "sample_rate": 48000,
+                    "total_samples": 48000 * 8,
+                    "total_seconds": 8.0,
+                    "segments": [{"name": "I.\x01Dawn", "start_bar": 0, "num_bars": 4, "bpm": 120.0, "start_sec": 0.0, "end_sec": 8.0}],
+                    "tracks": [{"filename": "01_piano.wav", "display_name": "Piano\x02", "notes": [[0, 24000, 60, 90]]}],
+                }, f)
+            xml_out = os.path.join(tmp, "ctrl.musicxml")
+            export_musicxml(ctrl_score, xml_out, layout="piano")
+            ET.parse(xml_out)
+
+            low_bpm_score = os.path.join(tmp, "low_bpm.json")
+            with open(low_bpm_score, "w", encoding="utf-8") as f:
+                json.dump({
+                    "title": "Slow",
+                    "sample_rate": 48000,
+                    "total_samples": 48000 * 8,
+                    "segments": [{"name": "M1", "start_bar": 0, "num_bars": 2, "bpm": 1.0, "start_sec": 0.0, "end_sec": 480.0}],
+                    "tracks": [{"filename": "01_piano.wav", "notes": [[0, 24000, 60, 90]]}],
+                }, f)
+            with self.assertRaises(ValueError):
+                export_midi(low_bpm_score, os.path.join(tmp, "low.mid"))
+
+            # 9. O(1) fit_pitch, bounded ConductorMap, bounded acoustics rt60, and SoundCraft app_path check
+            cm = ConductorMap([("M1", 0, 4, 120.0, 0.0)], sample_rate=48000)
+            tr = OrchTrack(cm, "01_p.wav", ["a.sfz"], (48, 72))
+            self.assertIn(tr.fit_pitch(10**9), range(48, 73))
+            with self.assertRaises(ValueError):
+                ConductorMap([("TooMany", 0, 3000, 120.0, 0.0)], sample_rate=48000)
+            irs_capped = build_concert_hall_irs(48000, {"t": {"rt60": 1e6, "pre_ms": 5.0, "wet": 0.1}})
+            self.assertLessEqual(irs_capped["t"][0].shape[0], int(10.5 * 48000))
+
+            scraft_dummy = os.path.join(tmp, "demo.scraft")
+            with open(scraft_dummy, "w", encoding="utf-8") as f:
+                f.write("{}")
+            with self.assertRaises(ValueError):
+                open_session_in_soundcraft(scraft_dummy, app_path="/bin/sh")
+
+            # Verify encode_mp3 succeeds end-to-end with strict -protocol_whitelist file
+            import shutil as _shutil
+            from angelic_concerto.soundcraft_bridge import encode_mp3
+            if _shutil.which("ffmpeg") or os.path.isfile("/opt/homebrew/bin/ffmpeg"):
+                wav_mp3_in = os.path.join(tmp, "short.wav")
+                mp3_out = os.path.join(tmp, "short.mp3")
+                sf.write(wav_mp3_in, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="PCM_16")
+                encode_mp3(wav_mp3_in, mp3_out, metadata={"title": "Test\nTitle", "ignored_key": "x"})
+                self.assertTrue(os.path.isfile(mp3_out) and os.path.getsize(mp3_out) > 100)
+
+            # 10. setup_samples.sh rejects leading-dash and symlink target paths
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            setup_sh = os.path.join(repo_root, "scripts", "setup_samples.sh")
+            r_dash = subprocess.run(["bash", setup_sh, "-evil"], capture_output=True, text=True)
+            self.assertNotEqual(r_dash.returncode, 0)
+            sym_target = os.path.join(tmp, "sym_sso")
+            os.symlink(tmp, sym_target)
+            r_sym = subprocess.run(["bash", setup_sh, sym_target], capture_output=True, text=True)
+            self.assertNotEqual(r_sym.returncode, 0)
 
 
 if __name__ == "__main__":

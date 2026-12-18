@@ -1,15 +1,18 @@
 """ArtCraft SoundCraft headless-audio TCP JSON-RPC automation bridge & mastering console."""
 
 import json
+import math
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from typing import Dict
 
-from .validator import MAX_SCORE_TOTAL_SAMPLES, safe_child_path, safe_stem_filename
+from .validator import MAX_SCORE_TOTAL_SAMPLES, MAX_SCORE_TRACKS, load_json_bounded, safe_child_path, safe_stem_filename
 
 DEFAULT_SOUNDCRAFT_BIN = "/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft"
 DEFAULT_SOUNDCRAFT_APP = "/Applications/Artcraft/SoundCraft.app"
@@ -130,6 +133,10 @@ class SoundCraftClient:
                 raise RuntimeError(f"SoundCraft RPC response exceeded {MAX_RPC_LINE_BYTES} bytes during {command}")
         line, self.buf = self.buf.split(b"\n", 1)
         resp = json.loads(line.decode("utf-8"))
+        if not isinstance(resp, dict):
+            raise RuntimeError(f"SoundCraft returned malformed non-object RPC response during {command}")
+        if "id" in resp and resp["id"] != self.req_id:
+            raise RuntimeError(f"SoundCraft RPC response id mismatch during {command}: expected {self.req_id}, got {resp['id']}")
         if check and not resp.get("ok"):
             raise RuntimeError(f"SoundCraft command failed: {command} {params} -> {resp}")
         return resp.get("result")
@@ -141,9 +148,22 @@ class SoundCraftClient:
             pass
 
 
+def _drain_stream(stream) -> None:
+    try:
+        while stream.read(4096):
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def launch_soundcraft_headless(soundcraft_bin: str = None):
     bin_path = soundcraft_bin or os.environ.get("ANGELIC_SOUNDCRAFT_BIN") or DEFAULT_SOUNDCRAFT_BIN
-    if not os.path.isfile(bin_path):
+    if not isinstance(bin_path, str) or "\x00" in bin_path or not os.path.isfile(bin_path):
         raise FileNotFoundError(
             f"ArtCraft SoundCraft binary not found at {bin_path}. "
             "Set ANGELIC_SOUNDCRAFT_BIN or pass --soundcraft-bin."
@@ -157,22 +177,42 @@ def launch_soundcraft_headless(soundcraft_bin: str = None):
     )
     port = None
     deadline = time.time() + 30.0
-    while time.time() < deadline:
-        line = proc.stdout.readline(8192)
-        if not line:
-            if proc.poll() is not None:
-                raise RuntimeError(f"SoundCraft exited prematurely with code {proc.returncode}")
-            time.sleep(0.05)
-            continue
-        m = re.search(r"SOUNDCRAFT_CONTROL_PORT=(\d+)", line)
-        if m:
-            cand_port = int(m.group(1))
-            if 1 <= cand_port <= 65535:
-                port = cand_port
-                break
-    if port is None:
+    try:
+        while time.time() < deadline:
+            remaining = max(0.05, deadline - time.time())
+            ready, _, _ = select.select([proc.stdout], [], [], min(0.25, remaining))
+            if not ready:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"SoundCraft exited prematurely with code {proc.returncode}")
+                continue
+            line = proc.stdout.readline(8192)
+            if not line:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"SoundCraft exited prematurely with code {proc.returncode}")
+                continue
+            m = re.search(r"SOUNDCRAFT_CONTROL_PORT=(\d{1,5})", line)
+            if m:
+                cand_port = int(m.group(1))
+                if 1 <= cand_port <= 65535:
+                    port = cand_port
+                    break
+        if port is None:
+            raise RuntimeError("Timed out waiting for SOUNDCRAFT_CONTROL_PORT")
+    except Exception:
         proc.terminate()
-        raise RuntimeError("Timed out waiting for SOUNDCRAFT_CONTROL_PORT")
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        raise
+    # Drain remaining stdout in background so SoundCraft cannot deadlock on a full pipe buffer.
+    threading.Thread(target=_drain_stream, args=(proc.stdout,), daemon=True).start()
     return proc, port
 
 
@@ -183,10 +223,15 @@ def open_session_in_soundcraft(session_path: str, app_path: str = DEFAULT_SOUNDC
     """
     if not isinstance(session_path, str) or "\x00" in session_path or not session_path.lower().endswith(".scraft"):
         raise ValueError(f"Expected a .scraft session path, got: {session_path!r}")
+    if not isinstance(app_path, str) or "\x00" in app_path or not app_path.lower().endswith(".app"):
+        raise ValueError(f"Expected a .app application bundle path, got: {app_path!r}")
     abs_session = os.path.abspath(session_path)
+    abs_app = os.path.abspath(app_path)
     if not os.path.exists(abs_session):
         raise FileNotFoundError(f"SoundCraft session not found: {abs_session}")
-    subprocess.run(["open", "-n", "-a", os.path.abspath(app_path), "--args", abs_session], check=True)
+    if not os.path.exists(abs_app):
+        raise FileNotFoundError(f"SoundCraft application not found: {abs_app}")
+    subprocess.run(["open", "-n", "-a", abs_app, "--args", abs_session], check=True, timeout=30)
 
 
 def encode_mp3(wav_path: str, mp3_path: str, metadata: dict = None, bitrate: str = "320k"):
@@ -194,21 +239,23 @@ def encode_mp3(wav_path: str, mp3_path: str, metadata: dict = None, bitrate: str
     ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
     if not os.path.isfile(ffmpeg):
         raise FileNotFoundError("ffmpeg not found on PATH or /opt/homebrew/bin/ffmpeg")
+    if not isinstance(wav_path, str) or "\x00" in wav_path or not isinstance(mp3_path, str) or "\x00" in mp3_path:
+        raise ValueError("WAV and MP3 paths must be valid strings without NUL bytes.")
     if not re.fullmatch(r"\d{2,3}k", str(bitrate)):
         raise ValueError(f"Invalid MP3 bitrate: {bitrate!r}")
     abs_wav = os.path.abspath(wav_path)
     abs_mp3 = os.path.abspath(mp3_path)
-    cmd = [ffmpeg, "-y", "-i", abs_wav, "-codec:a", "libmp3lame", "-b:a", str(bitrate)]
+    cmd = [ffmpeg, "-y", "-protocol_whitelist", "file", "-i", abs_wav, "-codec:a", "libmp3lame", "-b:a", str(bitrate)]
     for k, v in (metadata or {}).items():
         key_clean = str(k).strip().lower()
         if key_clean not in ALLOWED_MP3_METADATA_KEYS:
             continue
         if v:
-            val_clean = str(v).replace("\x00", "").replace("\r", " ").replace("\n", " ").strip()
+            val_clean = str(v).replace("\x00", "").replace("\r", " ").replace("\n", " ").strip()[:512]
             if val_clean:
                 cmd.extend(["-metadata", f"{key_clean}={val_clean}"])
     cmd.append(abs_mp3)
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=600)
     return abs_mp3
 
 
@@ -237,8 +284,9 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
                              clear_cached_audio_files: bool = False):
     """Build full multi-bus SoundCraft console, verify audio_health, save .scraft, and bounce 48k/24b WAV."""
     t0 = time.time()
-    with open(score_json_path, "r") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     sr = int(spec["sample_rate"])
     total_samples = int(spec["total_samples"])
@@ -246,7 +294,12 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
         raise ValueError(f"Invalid sample_rate in score: {sr}")
     if not (1 <= total_samples <= MAX_SCORE_TOTAL_SAMPLES):
         raise ValueError(f"Invalid total_samples in score: {total_samples}")
+    tracks = spec.get("tracks")
+    if not isinstance(tracks, list) or len(tracks) > MAX_SCORE_TRACKS:
+        raise ValueError(f"Invalid tracks list in score (max {MAX_SCORE_TRACKS}).")
     total_seconds = float(spec.get("total_seconds", total_samples / sr))
+    if not math.isfinite(total_seconds) or total_seconds <= 0.0:
+        total_seconds = total_samples / float(sr)
 
     def sec_samp(sec):
         return int(round(sec * sr))

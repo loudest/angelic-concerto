@@ -36,6 +36,7 @@ import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
+from .sfz_parser import MAX_SAMPLE_CHANNELS
 from .sheet_music import (
     _classify_instrument,
     _key_accidental_map,
@@ -43,7 +44,7 @@ from .sheet_music import (
     _parse_key,
     _pitch_to_diatonic,
 )
-from .validator import safe_child_path, safe_stem_filename
+from .validator import MAX_SCORE_TOTAL_SAMPLES, MAX_SCORE_TRACKS, load_json_bounded, safe_child_path, safe_stem_filename
 
 DEFAULT_SOUNDCRAFT_ICNS = "/Applications/Artcraft/SoundCraft.app/Contents/Resources/SoundCraft.icns"
 
@@ -123,6 +124,8 @@ def parse_video_dimensions(
     dim_h: Optional[int] = None
     if dimensions is not None:
         if isinstance(dimensions, (tuple, list)) and len(dimensions) == 2:
+            if isinstance(dimensions[0], bool) or isinstance(dimensions[1], bool):
+                raise ValueError("Video dimensions cannot be booleans.")
             dim_w, dim_h = int(dimensions[0]), int(dimensions[1])
         elif isinstance(dimensions, str):
             raw = dimensions.strip().lower()
@@ -132,7 +135,7 @@ def parse_video_dimensions(
             elif preset_key in VIDEO_DIMENSION_PRESETS:
                 dim_w, dim_h = VIDEO_DIMENSION_PRESETS[preset_key]
             else:
-                m = re.match(r"^\s*(\d+)\s*[x\u00d7,:\s]\s*(\d+)\s*(?:px)?\s*$", raw)
+                m = re.match(r"^\s*(\d{1,5})\s*[x\u00d7,:\s]\s*(\d{1,5})\s*(?:px)?\s*$", raw)
                 if not m:
                     known = ", ".join(sorted({"reel", "iphone18-ultra", "1080p", "720p", "1440p", "4k", "cinema", "square", "4:5"}))
                     raise ValueError(
@@ -142,6 +145,8 @@ def parse_video_dimensions(
         else:
             raise ValueError(f"Unsupported dimensions value: {dimensions!r}")
 
+    if isinstance(width, bool) or isinstance(height, bool):
+        raise ValueError("Video width/height cannot be booleans.")
     req_w = int(width) if width is not None else dim_w
     req_h = int(height) if height is not None else dim_h
 
@@ -532,6 +537,8 @@ def _select_featured_tracks(
         if not os.path.isfile(fpath):
             continue
         info = sf.info(fpath)
+        if info.frames <= 0 or info.frames > MAX_SCORE_TOTAL_SAMPLES or not (1 <= info.channels <= MAX_SAMPLE_CHANNELS):
+            continue
         a = max(0, min(info.frames - 1, s0))
         b = max(a + 1, min(info.frames, s1))
         aud, _ = sf.read(fpath, start=a, stop=b, dtype="float32")
@@ -548,7 +555,11 @@ def _select_featured_tracks(
         "Organ Choir Bus": "Choir", "Percussion Bus": "Perc",
     }
     for _, _, t in chosen:
-        rgb = tuple(int(c) for c in (t.get("color") or [160, 200, 240]))
+        raw_col = t.get("color") or [160, 200, 240]
+        if isinstance(raw_col, (list, tuple)) and len(raw_col) >= 3:
+            rgb = tuple(max(0, min(255, int(raw_col[i]))) for i in range(3))
+        else:
+            rgb = (160, 200, 240)
         out.append({
             "filename": t["filename"],
             "label": _sanitize_text(t.get("display_name", t["filename"].replace(".wav", "")))[:25],
@@ -595,6 +606,8 @@ def compress_video_to_limit(
         raise ValueError(f"max_size_mb must be positive and finite (got {max_size_mb}).")
     if not (32 <= int(audio_bitrate_k) <= 512):
         raise ValueError(f"audio_bitrate_k must be in [32, 512] (got {audio_bitrate_k}).")
+    if not isinstance(src_mp4, str) or "\x00" in src_mp4 or not isinstance(out_mp4, str) or "\x00" in out_mp4:
+        raise ValueError("Video paths must be valid strings without NUL bytes.")
     abs_src = os.path.abspath(src_mp4)
     abs_out = os.path.abspath(out_mp4)
     ff = _find_ffmpeg()
@@ -617,9 +630,9 @@ def compress_video_to_limit(
             "-pix_fmt", "yuv420p", "-b:v", f"{vid_kbps}k", "-maxrate", f"{max_kbps}k",
             "-bufsize", f"{buf_kbps}k", "-passlogfile", passlog,
         ]
-        subprocess.run([ff, "-y", "-i", abs_src] + common + ["-pass", "1", "-an", "-f", "null", os.devnull], check=True)
+        subprocess.run([ff, "-y", "-protocol_whitelist", "file", "-i", abs_src] + common + ["-pass", "1", "-an", "-f", "null", os.devnull], check=True)
         subprocess.run(
-            [ff, "-y", "-i", abs_src] + common + [
+            [ff, "-y", "-protocol_whitelist", "file", "-i", abs_src] + common + [
                 "-pass", "2", "-c:a", "aac", "-b:a", f"{audio_bitrate_k}k",
                 "-ar", "48000", "-ac", "2", "-movflags", "+faststart", abs_out,
             ],
@@ -704,12 +717,23 @@ def export_score_video(
         dimensions=dimensions, width=width, height=height, mode=mode,
     )
 
-    with open(score_json_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     sr = int(spec.get("sample_rate", 48000))
+    if not (8000 <= sr <= 384000):
+        raise ValueError(f"Invalid sample_rate in score: {sr}")
+    if len(spec.get("tracks", [])) > MAX_SCORE_TRACKS:
+        raise ValueError(f"Score exceeds maximum track count ({MAX_SCORE_TRACKS}).")
     song_total_sec = float(spec.get("total_seconds", spec.get("total_samples", sr * 4) / float(sr)))
-    start_s = max(0.0, min(song_total_sec - 0.5, float(start_sec)))
+    if not math.isfinite(song_total_sec) or song_total_sec <= 0.0:
+        raise ValueError(f"Invalid total_seconds in score: {song_total_sec}")
+    if not math.isfinite(float(start_sec)):
+        raise ValueError(f"start_sec must be finite (got {start_sec}).")
+    if duration_sec is not None and not math.isfinite(float(duration_sec)):
+        raise ValueError(f"duration_sec must be finite (got {duration_sec}).")
+    start_s = max(0.0, min(max(0.0, song_total_sec - 0.5), float(start_sec)))
     dur_s = min(song_total_sec - start_s, float(duration_sec)) if duration_sec else (song_total_sec - start_s)
     dur_s = max(0.5, dur_s)
 
@@ -798,11 +822,15 @@ def export_score_video(
 
     # 1. Master audio telemetry + 48-band FFT
     m_info = sf.info(master_wav_path)
-    if m_info.frames <= 0:
-        raise ValueError(f"Master WAV file contains zero frames: {master_wav_path}")
+    if m_info.frames <= 0 or m_info.frames > MAX_SCORE_TOTAL_SAMPLES:
+        raise ValueError(f"Master WAV frame count out of bounds ({m_info.frames}): {master_wav_path}")
+    if not (1 <= m_info.channels <= MAX_SAMPLE_CHANNELS):
+        raise ValueError(f"Master WAV channel count out of bounds ({m_info.channels}): {master_wav_path}")
     m_aud, _ = sf.read(master_wav_path, start=min(s_win0, max(0, m_info.frames - 1)), stop=min(m_info.frames, s_win0 + n_win_samp), dtype="float32")
     if m_aud.ndim == 1:
         m_aud = np.stack([m_aud, m_aud], axis=1)
+    elif m_aud.shape[1] > 2:
+        m_aud = m_aud[:, :2]
     if len(m_aud) < n_win_samp:
         m_aud = np.pad(m_aud, ((0, n_win_samp - len(m_aud)), (0, 0)))
     else:
@@ -866,14 +894,20 @@ def export_score_video(
         if not os.path.isfile(p):
             continue
         si_f = sf.info(p)
+        if si_f.frames <= 0 or si_f.frames > MAX_SCORE_TOTAL_SAMPLES or not (1 <= si_f.channels <= MAX_SAMPLE_CHANNELS):
+            continue
         aud, _ = sf.read(p, start=min(s_win0, max(0, si_f.frames - 1)), stop=min(si_f.frames, s_win0 + n_win_samp), dtype="float32")
         if aud.ndim == 1:
             aud = np.stack([aud, aud], axis=1)
+        elif aud.shape[1] > 2:
+            aud = aud[:, :2]
         if len(aud) < n_win_samp:
             aud = np.pad(aud, ((0, n_win_samp - len(aud)), (0, 0)))
         else:
             aud = aud[:n_win_samp]
-        f_sq = (10.0 ** (float(t.get("fader_db", 0.0)) / 20.0)) ** 2
+        raw_fdb = float(t.get("fader_db", 0.0))
+        safe_fdb = max(-96.0, min(24.0, raw_fdb)) if math.isfinite(raw_fdb) else 0.0
+        f_sq = (10.0 ** (safe_fdb / 20.0)) ** 2
         for fi in range(total_frames):
             a = int(round(fi * spf))
             b = min(len(aud), a + max(1, int(round(spf))))
@@ -961,10 +995,10 @@ def export_score_video(
             fifths, _ = _key_fifths_at(t0_s, key_changes, default_key)
             step, alter, octave = _midi_to_pitch(midi, fifths)
             diat_off = _pitch_to_diatonic(step, octave) - ref_d
-            while diat_off < -4:
-                diat_off += 7
-            while diat_off > 11:
-                diat_off -= 7
+            if diat_off < -4:
+                diat_off += ((-4 - diat_off + 6) // 7) * 7
+            elif diat_off > 11:
+                diat_off -= ((diat_off - 11 + 6) // 7) * 7
             y_note = yb - diat_off * sp
             x_note = int(round((t0_s - strip_t0) * PX_PER_SEC))
             dur_n = max(0.08, t1_s - t0_s)
@@ -1016,11 +1050,15 @@ def export_score_video(
         rgb = tm["color"]
         p = safe_child_path(stem_dir, safe_stem_filename(tm["filename"]), allow_abs_within_base=False)
         si_f = sf.info(p)
+        if si_f.frames <= 0 or si_f.frames > MAX_SCORE_TOTAL_SAMPLES or not (1 <= si_f.channels <= MAX_SAMPLE_CHANNELS):
+            continue
         rd_start = max(0, min(si_f.frames - 1, s_strip0))
         rd_stop = max(rd_start + 1, min(si_f.frames, s_strip1))
         aud, _ = sf.read(p, start=rd_start, stop=rd_stop, dtype="float32")
         if aud.ndim == 1:
             aud = np.stack([aud, aud], axis=1)
+        elif aud.shape[1] > 2:
+            aud = aud[:, :2]
         disp_peak = max(0.05, float(np.percentile(np.abs(aud), 99.8)))
 
         y0, y1 = ti * ROW_H, (ti + 1) * ROW_H
@@ -1364,6 +1402,8 @@ def export_score_video(
 
     # 7. Pipe raw frames to ffmpeg + mux exact studio WAV slice
     ff = _find_ffmpeg()
+    if not isinstance(out_mp4, str) or "\x00" in out_mp4 or not isinstance(master_wav_path, str) or "\x00" in master_wav_path:
+        raise ValueError("Video and master WAV paths must be valid strings without NUL bytes.")
     abs_out_mp4 = os.path.abspath(out_mp4)
     abs_master_wav = os.path.abspath(master_wav_path)
     os.makedirs(os.path.dirname(abs_out_mp4), exist_ok=True)
@@ -1373,60 +1413,73 @@ def export_score_video(
     need_compress = (max_size_mb is not None and float(max_size_mb) > 0.0)
     raw_target = abs_out_mp4
     tmp_dir_obj = None
-    if need_compress:
-        tmp_dir_obj = tempfile.TemporaryDirectory()
-        raw_target = os.path.abspath(os.path.join(tmp_dir_obj.name, "stage1.mp4"))
-
-    use_vt = (not is_port) and (out_w <= 4096 and out_h <= 4096) and _supports_videotoolbox(ff)
-    h264_level = "5.2" if (out_w * out_h * fps_i > 250_000_000 or out_w > 3840 or out_h > 2160) else "5.1"
-    v_enc = (
-        ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level", h264_level, "-b:v", "7500k", "-maxrate", "12000k", "-bufsize", "16000k"]
-        if use_vt
-        else ["-c:v", "libx264", "-profile:v", "high", "-level", h264_level, "-crf", "18", "-preset", "fast"]
-    )
-    scale_expr = _build_scale_filter(W, H, out_w, out_h, fit_norm)
-    vf_args = ["-vf", scale_expr] if scale_expr else []
-    af_args = []
-    if start_s > 0.01 or (start_s + dur_s) < (song_total_sec - 0.05):
-        fade_out = min(0.85, dur_s * 0.25)
-        af_args = ["-af", f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, dur_s - fade_out):.2f}:d={fade_out:.2f}"]
-
-    cmd = [
-        ff, "-y",
-        "-f", "rawvideo", "-vcodec", "rawvideo", "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps_i), "-i", "-",
-        "-ss", f"{start_s:.3f}", "-t", f"{dur_s:.3f}", "-i", abs_master_wav,
-        "-map", "0:v:0", "-map", "1:a:0",
-    ] + vf_args + af_args + v_enc + [
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
-        "-movflags", "+faststart", "-shortest", raw_target,
-    ]
-
-    mid_fi = total_frames // 2
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        for fi in range(total_frames):
-            fr = render_frame(fi)
-            if preview_png and fi == mid_fi:
-                os.makedirs(os.path.dirname(os.path.abspath(preview_png)), exist_ok=True)
-                _resize_preview_image(Image.fromarray(fr), out_w, out_h, fit_norm).save(preview_png)
-            proc.stdin.write(fr.tobytes())
+        if need_compress:
+            tmp_dir_obj = tempfile.TemporaryDirectory()
+            raw_target = os.path.abspath(os.path.join(tmp_dir_obj.name, "stage1.mp4"))
+
+        use_vt = (not is_port) and (out_w <= 4096 and out_h <= 4096) and _supports_videotoolbox(ff)
+        h264_level = "5.2" if (out_w * out_h * fps_i > 250_000_000 or out_w > 3840 or out_h > 2160) else "5.1"
+        v_enc = (
+            ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level", h264_level, "-b:v", "7500k", "-maxrate", "12000k", "-bufsize", "16000k"]
+            if use_vt
+            else ["-c:v", "libx264", "-profile:v", "high", "-level", h264_level, "-crf", "18", "-preset", "fast"]
+        )
+        scale_expr = _build_scale_filter(W, H, out_w, out_h, fit_norm)
+        vf_args = ["-vf", scale_expr] if scale_expr else []
+        af_args = []
+        if start_s > 0.01 or (start_s + dur_s) < (song_total_sec - 0.05):
+            fade_out = min(0.85, dur_s * 0.25)
+            af_args = ["-af", f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, dur_s - fade_out):.2f}:d={fade_out:.2f}"]
+
+        cmd = [
+            ff, "-y",
+            "-protocol_whitelist", "pipe,fd",
+            "-f", "rawvideo", "-vcodec", "rawvideo", "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps_i), "-i", "-",
+            "-protocol_whitelist", "file",
+            "-ss", f"{start_s:.3f}", "-t", f"{dur_s:.3f}", "-i", abs_master_wav,
+            "-map", "0:v:0", "-map", "1:a:0",
+        ] + vf_args + af_args + v_enc + [
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", "-shortest", raw_target,
+        ]
+
+        mid_fi = total_frames // 2
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            for fi in range(total_frames):
+                fr = render_frame(fi)
+                if preview_png and fi == mid_fi:
+                    os.makedirs(os.path.dirname(os.path.abspath(preview_png)), exist_ok=True)
+                    _resize_preview_image(Image.fromarray(fr), out_w, out_h, fit_norm).save(preview_png)
+                proc.stdin.write(fr.tobytes())
+        finally:
+            if proc.stdin:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            try:
+                rc = proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    rc = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    rc = proc.wait(timeout=5)
+
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg video export failed with exit code {rc}")
+
+        comp_info = None
+        if need_compress:
+            if os.path.getsize(raw_target) > float(max_size_mb) * 1_000_000.0:
+                comp_info = compress_video_to_limit(raw_target, abs_out_mp4, max_size_mb=float(max_size_mb))
+            else:
+                shutil.move(raw_target, abs_out_mp4)
     finally:
-        if proc.stdin:
-            proc.stdin.close()
-        rc = proc.wait()
-
-    if rc != 0:
-        if tmp_dir_obj:
-            tmp_dir_obj.cleanup()
-        raise RuntimeError(f"ffmpeg video export failed with exit code {rc}")
-
-    comp_info = None
-    if need_compress:
-        if os.path.getsize(raw_target) > float(max_size_mb) * 1_000_000.0:
-            comp_info = compress_video_to_limit(raw_target, abs_out_mp4, max_size_mb=float(max_size_mb))
-        else:
-            shutil.move(raw_target, abs_out_mp4)
-        if tmp_dir_obj:
+        if tmp_dir_obj is not None:
             tmp_dir_obj.cleanup()
 
     size_bytes = os.path.getsize(abs_out_mp4)

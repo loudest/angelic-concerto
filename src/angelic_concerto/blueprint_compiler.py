@@ -15,6 +15,7 @@ from .composer import (
     write_score_project,
 )
 from .symphony_size import build_symphony_profile, scale_score_for_symphony_size
+from .validator import validate_blueprint
 
 # Extended chord aliases so blueprints can use either Chrono/Mana or Final Fantasy symbols
 BLUEPRINT_CHORDS = dict(SYMPHONIC_CHORDS)
@@ -79,6 +80,9 @@ def compile_blueprint_to_score(
     Safely compile a declarative AI-authored Symphonic Blueprint JSON into a scaled
     N-musician (16..200) Sonatina Symphonic Orchestra score.json (zero arbitrary code exec).
     """
+    bp_errs = validate_blueprint(blueprint)
+    if bp_errs:
+        raise ValueError(f"Invalid symphonic blueprint: {bp_errs}")
     rng = random.Random(seed)
     resolved_size_arg = symphony_size if symphony_size is not None else blueprint.get("symphony_size")
     size_profile = build_symphony_profile(resolved_size_arg)
@@ -208,9 +212,9 @@ def compile_blueprint_to_score(
             ck = chords[i % len(chords)]
             r0, v0, a0 = BLUEPRINT_CHORDS.get(ck, BLUEPRINT_CHORDS["i"])
             root, voic, a8 = r0 + tr, [m + tr for m in v0], [m + tr for m in a0]
-            t_hit = root
-            while t_hit < 36: t_hit += 12
-            while t_hit > 48: t_hit -= 12
+            t_hit = 36 + ((root - 36) % 12)
+            if root >= 48 and t_hit == 36:
+                t_hit = 48
             t_cresc = t_hit + 48
 
             is_last_bar_before_lift = (i == nb - 1 and m_idx + 1 < len(movements) and movements[m_idx + 1].get("style") in ("adventure", "battle", "triumph"))

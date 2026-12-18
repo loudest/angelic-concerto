@@ -1,8 +1,10 @@
 """Score/Blueprint validation, path confinement helpers, and automated mastering QC gate evaluation."""
 
+import json
 import math
 import os
 import re
+import stat
 from typing import Dict, List, Tuple
 
 from .symphony_size import parse_symphony_size
@@ -11,9 +13,31 @@ MAX_BLUEPRINT_MOVEMENTS = 24
 MAX_BLUEPRINT_TOTAL_BARS = 512
 MAX_MELODY_EVENTS_PER_MOVEMENT = 2048
 MAX_SCORE_TOTAL_SAMPLES = 48000 * 3600  # 1 hour @ 48 kHz
+MAX_SCORE_TRACKS = 128
+MAX_VOICE_EVENTS_PER_TRACK = 500000
+MAX_SCORE_JSON_BYTES = 64 * 1024 * 1024  # 64 MiB
 MAX_DESKS = 16
+MAX_BLUEPRINT_STR_LEN = 256
+MAX_BLUEPRINT_NOTES_LEN = 4096
 
 _SAFE_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.wav$", re.IGNORECASE)
+
+
+def _reject_nonstandard_json_constant(token: str):
+    raise ValueError(f"Non-standard JSON numeric constant not permitted: {token!r}")
+
+
+def load_json_bounded(path: str, max_bytes: int = MAX_SCORE_JSON_BYTES):
+    """Safely load a regular JSON file up to `max_bytes`, rejecting NaN/Infinity constants."""
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError(f"Invalid JSON path: {path!r}")
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"JSON path is not a regular file: {path!r}")
+    if st.st_size > max_bytes:
+        raise ValueError(f"JSON file exceeds maximum allowed size ({st.st_size} > {max_bytes} bytes): {path!r}")
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f, parse_constant=_reject_nonstandard_json_constant)
 
 
 def safe_child_path(base_dir: str, path: str, *, allow_abs_within_base: bool = True) -> str:
@@ -63,7 +87,10 @@ def sanitize_filename_prefix(prefix: str, fallback: str = "angelic_concerto_scor
 def _to_finite_float(val):
     if isinstance(val, bool):
         raise ValueError("boolean is not a valid number")
-    f = float(val)
+    try:
+        f = float(val)
+    except OverflowError as exc:
+        raise ValueError("number overflow") from exc
     if not math.isfinite(f):
         raise ValueError("non-finite number")
     return f
@@ -93,12 +120,20 @@ def validate_blueprint(bp: dict) -> List[str]:
     errors: List[str] = []
     if not isinstance(bp, dict):
         return ["Blueprint must be a JSON object."]
-    if not bp.get("title"):
-        errors.append("Missing required top-level `title`.")
+    title = bp.get("title")
+    if not isinstance(title, str) or not title.strip() or "\x00" in title:
+        errors.append("Missing or invalid required top-level `title` string.")
+    elif len(title) > MAX_BLUEPRINT_STR_LEN:
+        errors.append(f"`title` length exceeds maximum {MAX_BLUEPRINT_STR_LEN} characters.")
+    for opt_k, max_len in (("album", MAX_BLUEPRINT_STR_LEN), ("genre", MAX_BLUEPRINT_STR_LEN), ("conductor_notes", MAX_BLUEPRINT_NOTES_LEN)):
+        opt_v = bp.get(opt_k)
+        if opt_v is not None:
+            if not isinstance(opt_v, str) or "\x00" in opt_v or len(opt_v) > max_len:
+                errors.append(f"`{opt_k}` must be a string up to {max_len} characters without NUL bytes.")
     if bp.get("symphony_size") is not None:
         try:
             parse_symphony_size(bp["symphony_size"])
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             errors.append(f"Invalid `symphony_size`: {exc}")
     movements = bp.get("movements")
     if not isinstance(movements, list) or len(movements) == 0:
@@ -114,6 +149,12 @@ def validate_blueprint(bp: dict) -> List[str]:
         if not isinstance(mv, dict):
             errors.append(f"{prefix} must be an object.")
             continue
+        mv_name = mv.get("name")
+        if not isinstance(mv_name, str) or not mv_name.strip() or "\x00" in mv_name or len(mv_name) > MAX_BLUEPRINT_STR_LEN:
+            errors.append(f"{prefix}.name must be a non-empty string up to {MAX_BLUEPRINT_STR_LEN} characters.")
+        mv_key = mv.get("key")
+        if mv_key is not None and (not isinstance(mv_key, str) or "\x00" in mv_key or len(mv_key) > 64):
+            errors.append(f"{prefix}.key must be a string up to 64 characters.")
         try:
             bpm = _to_finite_float(mv.get("bpm", 0))
             if not (40.0 <= bpm <= 200.0):
@@ -175,8 +216,8 @@ def validate_blueprint(bp: dict) -> List[str]:
                     beat_off, pitch, dur = item
                     try:
                         bo_f = _to_finite_float(beat_off)
-                        if bo_f < 0.0:
-                            errors.append(f"{prefix}.melody[{ni}] beat_offset must be >= 0.")
+                        if not (0.0 <= bo_f <= 512.0):
+                            errors.append(f"{prefix}.melody[{ni}] beat_offset must be in [0, 512].")
                     except (TypeError, ValueError):
                         errors.append(f"{prefix}.melody[{ni}] beat_offset must be finite.")
                     try:
@@ -187,10 +228,10 @@ def validate_blueprint(bp: dict) -> List[str]:
                         errors.append(f"{prefix}.melody[{ni}] pitch must be an integer in [36, 96].")
                     try:
                         dur_f = _to_finite_float(dur)
-                        if dur_f <= 0.0:
-                            errors.append(f"{prefix}.melody[{ni}] duration must be > 0.")
+                        if not (0.0 < dur_f <= 64.0):
+                            errors.append(f"{prefix}.melody[{ni}] duration must be in (0, 64].")
                     except (TypeError, ValueError):
-                        errors.append(f"{prefix}.melody[{ni}] duration must be finite and > 0.")
+                        errors.append(f"{prefix}.melody[{ni}] duration must be finite and in (0, 64].")
     if total_bars > MAX_BLUEPRINT_TOTAL_BARS:
         errors.append(f"Total bars across movements ({total_bars}) exceeds maximum {MAX_BLUEPRINT_TOTAL_BARS}.")
     return errors
@@ -227,6 +268,9 @@ def validate_score_payload(payload: dict) -> List[str]:
     if not isinstance(tracks, list) or not tracks:
         errors.append("Score has zero tracks.")
         return errors
+    if len(tracks) > MAX_SCORE_TRACKS:
+        errors.append(f"Score exceeds maximum track count ({len(tracks)} > {MAX_SCORE_TRACKS}).")
+        return errors
     empty_tracks = [t.get("filename", "<unknown>") for t in tracks if isinstance(t, dict) and not t.get("notes")]
     if len(empty_tracks) == len(tracks):
         errors.append("All tracks have zero notes.")
@@ -239,18 +283,36 @@ def validate_score_payload(payload: dict) -> List[str]:
             safe_stem_filename(fname)
         except ValueError as exc:
             errors.append(f"tracks[{t_idx}]: {exc}")
+        desks = 1
         desks_raw = t.get("desks", 1)
         try:
             desks = _to_strict_int(desks_raw)
             if not (1 <= desks <= MAX_DESKS):
                 errors.append(f"tracks[{t_idx}].desks={desks} must be in [1, {MAX_DESKS}].")
+                desks = 1
         except (TypeError, ValueError):
             errors.append(f"tracks[{t_idx}].desks must be an integer in [1, {MAX_DESKS}].")
-        for note in t.get("notes", []):
+        notes = t.get("notes", [])
+        if not isinstance(notes, list):
+            errors.append(f"tracks[{t_idx}].notes must be a list.")
+            continue
+        if len(notes) * desks > MAX_VOICE_EVENTS_PER_TRACK:
+            errors.append(
+                f"tracks[{t_idx}] exceeds maximum voice events ({len(notes) * desks} > {MAX_VOICE_EVENTS_PER_TRACK})."
+            )
+            continue
+        for note in notes:
             if not isinstance(note, (list, tuple)) or len(note) != 4:
                 errors.append(f"Invalid note tuple in {fname}: {note}")
                 break
-            s0, s1, p, v = note
+            try:
+                s0 = _to_strict_int(note[0])
+                s1 = _to_strict_int(note[1])
+                p = _to_strict_int(note[2])
+                v = _to_strict_int(note[3])
+            except (TypeError, ValueError):
+                errors.append(f"Non-integer note fields in {fname}: {note}")
+                break
             if s0 < 0 or s1 > total_samples or s1 <= s0:
                 errors.append(f"Invalid sample bounds in {fname}: {note}")
                 break

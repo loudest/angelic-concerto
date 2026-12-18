@@ -51,13 +51,19 @@ def build_concert_hall_irs(
 
     Returns a dict mapping each tier name to ``(ir_stereo_float32, wet_gain)``.
     """
+    if not (8000 <= int(sr) <= 384000):
+        raise ValueError(f"Invalid sample rate for concert hall IRs: {sr}")
     tiers = tiers or DEFAULT_TIERS
     irs: Dict[str, Tuple[np.ndarray, float]] = {}
 
     for name, cfg in tiers.items():
         rng = np.random.default_rng(int(cfg.get("seed", 101)))
-        rt60 = max(0.15, float(cfg["rt60"]))
-        pre = max(1.0, float(cfg["pre_ms"]))
+        raw_rt60 = float(cfg["rt60"])
+        raw_pre = float(cfg["pre_ms"])
+        if not math.isfinite(raw_rt60) or not math.isfinite(raw_pre):
+            raise ValueError(f"Non-finite acoustics parameter in tier '{name}'.")
+        rt60 = max(0.15, min(10.0, raw_rt60))
+        pre = max(1.0, min(200.0, raw_pre))
         hp_hz = max(40.0, min(float(cfg.get("hp_hz", 200.0)), sr * 0.4))
         lp_hz = max(hp_hz + 200.0, min(float(cfg.get("lp_hz", 7000.0)), sr * 0.45))
         er_bias = max(-0.4, min(0.4, float(cfg.get("er_bias", 0.0))))
@@ -147,7 +153,9 @@ def apply_hall_convolution(
     if tier not in hall_irs:
         return stereo_buf
     ir, wet = hall_irs[tier]
-    wet_eff = float(wet) * float(wet_scale)
+    if not math.isfinite(float(wet_scale)) or not math.isfinite(float(pan)):
+        raise ValueError("Hall convolution wet_scale and pan must be finite.")
+    wet_eff = max(0.0, min(10.0, float(wet) * float(wet_scale)))
     if wet_eff <= 1e-6:
         return stereo_buf
 

@@ -97,6 +97,12 @@ func engine_backend_name() *C.char {
 	return C.go_backend_name_cstr()
 }
 
+const (
+	maxFFISamples = 65536
+	maxFFIRegions = 262144
+	maxFFIEvents  = 2000000
+)
+
 //export render_sfz_track
 func render_sfz_track(
 	samples *C.SampleBuf,
@@ -113,7 +119,9 @@ func render_sfz_track(
 	outSr C.int32_t,
 ) {
 	if samples == nil || regions == nil || events == nil || outStereo == nil ||
-		numSamples <= 0 || numRegions <= 0 || numEvents <= 0 ||
+		numSamples <= 0 || int(numSamples) > maxFFISamples ||
+		numRegions <= 0 || int(numRegions) > maxFFIRegions ||
+		numEvents <= 0 || int(numEvents) > maxFFIEvents ||
 		totalFrames <= 0 || int64(totalFrames) > math.MaxInt32/2 ||
 		outSr <= 0 || outSr > 384000 {
 		return
@@ -202,12 +210,17 @@ func render_sfz_track(
 		}
 	}
 
-	var cc1Slice, cc11Slice []float32
-	if cc1Blocks != nil && numBlocks > 0 {
-		cc1Slice = unsafe.Slice((*float32)(unsafe.Pointer(cc1Blocks)), int(numBlocks))
+	maxNeededBlocks := int(int64(totalFrames)>>6 + 2)
+	effBlocks := int(numBlocks)
+	if effBlocks > maxNeededBlocks {
+		effBlocks = maxNeededBlocks
 	}
-	if cc11Blocks != nil && numBlocks > 0 {
-		cc11Slice = unsafe.Slice((*float32)(unsafe.Pointer(cc11Blocks)), int(numBlocks))
+	var cc1Slice, cc11Slice []float32
+	if cc1Blocks != nil && effBlocks > 0 {
+		cc1Slice = unsafe.Slice((*float32)(unsafe.Pointer(cc1Blocks)), effBlocks)
+	}
+	if cc11Blocks != nil && effBlocks > 0 {
+		cc11Slice = unsafe.Slice((*float32)(unsafe.Pointer(cc11Blocks)), effBlocks)
 	}
 	outSlice := unsafe.Slice((*float32)(unsafe.Pointer(outStereo)), int(totalFrames)*2)
 

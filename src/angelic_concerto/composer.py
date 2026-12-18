@@ -40,8 +40,12 @@ class ConductorMap:
                   or 5-tuples without key_label.
         """
         self.sr = int(sample_rate)
+        if not (8000 <= self.sr <= 384000):
+            raise ValueError(f"Invalid sample_rate for ConductorMap: {self.sr}")
         self.segments: List[Dict[str, Any]] = []
         self.total_bars = sum(int(s[2]) for s in segments)
+        if self.total_bars <= 0 or self.total_bars > 2048:
+            raise ValueError(f"ConductorMap total_bars out of range [1, 2048]: {self.total_bars}")
         self.bar_start_sec = [0.0] * (self.total_bars + 1)
         self.bar_bpm = [80.0] * self.total_bars
         self.bar_rubato = [0.0] * self.total_bars
@@ -52,8 +56,8 @@ class ConductorMap:
             name, sb, nb, bpm, rub = seg[0], int(seg[1]), int(seg[2]), float(seg[3]), float(seg[4])
             if not math.isfinite(bpm) or bpm <= 0.0:
                 raise ValueError(f"Segment '{name}' has invalid BPM: {bpm}")
-            if nb < 0:
-                raise ValueError(f"Segment '{name}' has negative num_bars: {nb}")
+            if nb < 0 or sb < 0 or (sb + nb) > self.total_bars:
+                raise ValueError(f"Segment '{name}' bar range [{sb}, {sb + nb}) out of bounds [0, {self.total_bars}].")
             key_label = seg[5] if len(seg) > 5 else None
             t_start = cur_t
             bar_sec = 4.0 * 60.0 / bpm
@@ -201,12 +205,14 @@ class OrchTrack:
         self.cc11: List[List[float]] = []
 
     def fit_pitch(self, p: float):
-        p = int(round(p))
-        while p < self.lo:
-            p += 12
-        while p > self.hi:
-            p -= 12
-        return p if self.lo <= p <= self.hi else None
+        if not math.isfinite(float(p)):
+            return None
+        pi = int(round(p))
+        if pi < self.lo:
+            pi += ((self.lo - pi + 11) // 12) * 12
+        elif pi > self.hi:
+            pi -= ((pi - self.hi + 11) // 12) * 12
+        return pi if self.lo <= pi <= self.hi else None
 
     def note(self, pitch: float, start_beat: float, dur_beats: float, vel: float,
              jitter_ms: float = 3.5, exact_pitch: bool = False):
@@ -230,8 +236,9 @@ class OrchTrack:
             self.cc11.append([s, max(1.0, min(127.0, float(cc11_val)))])
 
     def swell(self, start_beat: float, dur_beats: float, v0: float, vp: float, v1: float, steps: int = 8):
-        for i in range(steps + 1):
-            frac = i / float(steps)
+        steps_i = max(1, min(1024, int(steps)))
+        for i in range(steps_i + 1):
+            frac = i / float(steps_i)
             val = (
                 v0 + (vp - v0) * math.sin((frac / 0.62) * math.pi * 0.5)
                 if frac < 0.62

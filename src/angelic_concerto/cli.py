@@ -14,7 +14,7 @@ from .renderer import render_score
 from .sheet_music import export_sheet_music
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
 from .symphony_size import scale_score_for_symphony_size
-from .validator import safe_child_path
+from .validator import load_json_bounded, safe_child_path
 from .video_export import export_score_video
 
 _BUNDLED_PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.py)?$")
@@ -47,6 +47,8 @@ def _load_preset_module(preset_name_or_path: str, allow_external: bool = False):
             )
         path = resolved
 
+    if not path.lower().endswith(".py"):
+        raise ValueError(f"Preset path must be a .py Python file: {path!r}")
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Preset not found: {path}")
     spec = importlib.util.spec_from_file_location("angelic_preset", path)
@@ -187,8 +189,8 @@ def main(argv=None):
             clear_cached_audio_files=True,
         )
         if args.mp3:
-            with open(args.score, "r", encoding="utf-8") as f:
-                spec_meta = (json.load(f) or {}).get("metadata")
+            spec_obj = load_json_bounded(args.score)
+            spec_meta = spec_obj.get("metadata") if isinstance(spec_obj, dict) else None
             encode_mp3(args.wav, args.mp3, metadata=spec_meta)
         if args.open:
             open_session_in_soundcraft(args.session)

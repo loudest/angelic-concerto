@@ -1,5 +1,5 @@
 """
-Angelic Maestro — Autonomous Multi-Provider AI Orchestration Agent.
+Angelic Maestro - Autonomous Multi-Provider AI Orchestration Agent.
 
 Drives the full closed-loop symphonic production workflow from a natural-language brief:
   1. Loads workspace/plugin compositional skills (`rules/AGENTS.md` + `skills/*/SKILL.md`)
@@ -7,24 +7,36 @@ Drives the full closed-loop symphonic production workflow from a natural-languag
      local LM Studio, or deterministic offline mode (`--provider local`)
   3. Validates musical structure, pitch compasses, and exact sample duration
   4. Compiles the safe declarative blueprint (or runs an existing preset) -> `score.json`
-  5. Renders all real studio-recorded orchestral stems via native C++20 SFZ engine + 5-tier IR
+  5. Renders all real studio-recorded orchestral stems via native Rust/Go/C++20 SFZ engine + 5-tier IR
   6. Builds, mixes & masters in ArtCraft SoundCraft (`--no-audio --control 0`)
   7. Runs acoustic & visual QC, self-critiques any failing mastering gates, auto-polishes
      bus headroom if needed, encodes 320 kbps MP3, and emits `MAESTRO_NOTES.md`.
 """
 
 import glob
+import ipaddress
 import json
 import os
 import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Dict, Optional, Union
 
 MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_QC_PASSES = 5
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_GEMINI_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_BLOCKED_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+}
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -41,7 +53,13 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _build_safe_opener(*, allow_http_loopback: bool = False) -> urllib.request.OpenerDirector:
-    handlers = [urllib.request.HTTPSHandler(), _NoRedirectHandler(), urllib.request.HTTPErrorProcessor()]
+    tls_ctx = ssl.create_default_context()
+    tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    handlers = [
+        urllib.request.HTTPSHandler(context=tls_ctx),
+        _NoRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ]
     if allow_http_loopback:
         handlers.insert(0, urllib.request.HTTPHandler())
     opener = urllib.request.OpenerDirector()
@@ -51,30 +69,55 @@ def _build_safe_opener(*, allow_http_loopback: bool = False) -> urllib.request.O
 
 
 def _validate_api_url(url: str, *, allow_http_loopback: bool = False) -> str:
-    """Validate LLM endpoint URLs: enforce HTTPS for remote hosts and block non-HTTP schemes."""
+    """Validate LLM endpoint URLs: enforce HTTPS for remote hosts and block SSRF/non-HTTP schemes."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("API URL must be a non-empty string.")
-    parsed = urllib.parse.urlparse(url.strip())
+    raw = url.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("API URL must not contain control characters.")
+    parsed = urllib.parse.urlparse(raw)
     scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
         raise ValueError(f"API URL is missing a valid hostname: {url!r}")
     if parsed.username or parsed.password:
         raise ValueError("API URL must not embed credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("API URL must not contain query strings or fragments.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"API URL contains an invalid port: {url!r}") from exc
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"Blocked cloud metadata endpoint host: {host!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise ValueError(f"Blocked link-local, unspecified, or multicast API host: {host!r}")
     if scheme == "https":
-        return url.strip()
+        return raw
     if scheme == "http" and allow_http_loopback and host in _LOOPBACK_HOSTS:
-        return url.strip()
+        return raw
     raise ValueError(
         f"Blocked insecure or unsupported API URL scheme/host: {url!r}. "
         "Use https:// (or http://127.0.0.1 / http://localhost for local LM Studio)."
     )
 
 
-def _validate_model_name(model: str) -> str:
-    if not isinstance(model, str) or not _MODEL_NAME_RE.fullmatch(model) or ".." in model:
+def _validate_model_name(model: str, *, path_safe: bool = False) -> str:
+    rx = _GEMINI_MODEL_NAME_RE if path_safe else _MODEL_NAME_RE
+    if not isinstance(model, str) or not rx.fullmatch(model) or ".." in model:
         raise ValueError(f"Invalid model identifier: {model!r}")
     return model
+
+
+def _validate_header_secret(val: str, env_name: str) -> str:
+    if not isinstance(val, str) or any(ch in val for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"{env_name} contains invalid header control characters.")
+    return val
 
 from .blueprint_compiler import compile_blueprint_to_score
 from .qc import analyze_master
@@ -138,8 +181,15 @@ def load_skill_context(root_dir: Optional[str] = None) -> str:
 
 def _extract_json(text: str) -> dict:
     cleaned = text.strip()
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
-    candidates = [m.group(1)] if m else []
+    candidates = []
+    # Linear fence scanning (avoids regex backtracking on repeated unclosed code fences)
+    fence_start = cleaned.find("```")
+    if fence_start != -1:
+        nl = cleaned.find("\n", fence_start + 3)
+        if nl != -1:
+            fence_end = cleaned.find("```", nl + 1)
+            if fence_end != -1:
+                candidates.append(cleaned[nl + 1:fence_end].strip())
     candidates.append(cleaned)
     decoder = json.JSONDecoder()
     for cand in candidates:
@@ -199,7 +249,8 @@ class LLMClient:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
             raise EnvironmentError("GEMINI_API_KEY is not set.")
-        model = _validate_model_name(self.model or "gemini-2.5-pro")
+        api_key = _validate_header_secret(api_key, "GEMINI_API_KEY")
+        model = _validate_model_name(self.model or "gemini-2.5-pro", path_safe=True)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         data = self._http_post_json(url, {
             "system_instruction": {"parts": [{"text": system_prompt}]},
@@ -218,6 +269,7 @@ class LLMClient:
         api_key = os.environ.get("LMSTUDIO_API_KEY", "lm-studio") if is_lms else os.environ.get("OPENAI_API_KEY", "")
         if not api_key and not is_lms:
             raise EnvironmentError("OPENAI_API_KEY is not set.")
+        api_key = _validate_header_secret(api_key, "LMSTUDIO_API_KEY" if is_lms else "OPENAI_API_KEY")
         model = _validate_model_name(self.model or ("local-model" if is_lms else "gpt-4.1"))
         data = self._http_post_json(f"{base}/chat/completions", {
             "model": model,
@@ -234,6 +286,7 @@ class LLMClient:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if not api_key:
             raise EnvironmentError("ANTHROPIC_API_KEY is not set.")
+        api_key = _validate_header_secret(api_key, "ANTHROPIC_API_KEY")
         model = _validate_model_name(self.model or "claude-sonnet-4-20250514")
         data = self._http_post_json("https://api.anthropic.com/v1/messages", {
             "model": model,
@@ -251,7 +304,7 @@ class LLMClient:
         """Offline deterministic maestro planner: parses duration/mood from prompt with zero API key."""
         brief_clean = user_prompt.split("for this request:\n", 1)[-1].split("\n\nFix these", 1)[0].strip()
         low = brief_clean.lower()
-        m_min = re.search(r"(\d+)\s*[-]?\s*(?:min(?:ute)?s?\b)", low)
+        m_min = re.search(r"(\d{1,4})\s*[-]?\s*(?:min(?:ute)?s?\b)", low)
         target_min = max(1, min(12, int(m_min.group(1)))) if m_min else 4
         is_boss = any(w in low for w in ("boss", "battle", "final fantasy", "epic", "apocalypse", "war"))
         is_mana = any(w in low for w in ("mana", "chrono", "forest", "pastoral", "village", "winter"))
@@ -316,7 +369,7 @@ class LLMClient:
 
         short_brief = brief_clean[:60].rsplit(" ", 1)[0].strip() if len(brief_clean) > 60 else brief_clean
         bp_size: Union[int, str] = 200
-        m_sz = re.search(r"\b(\d+)\s*[-]?\s*(?:piece|pieces|person|musicians?|players?)\b", low)
+        m_sz = re.search(r"\b(\d{1,4})\s*[-]?\s*(?:piece|pieces|person|musicians?|players?)\b", low)
         if m_sz:
             cand_n = int(m_sz.group(1))
             bp_size = max(MIN_SYMPHONY_SIZE, min(MAX_SYMPHONY_SIZE, cand_n))
@@ -374,6 +427,8 @@ class AngelicMaestroAgent:
             open_gui: bool = False, max_qc_passes: int = 2, export_sheet: bool = False,
             symphony_size: Optional[Union[int, str]] = None) -> dict:
         """Execute the full autonomous Plan -> Compile -> (Sheet) -> Render -> Mix -> QC -> Auto-Polish loop."""
+        if not (1 <= int(max_qc_passes) <= MAX_QC_PASSES):
+            raise ValueError(f"max_qc_passes must be in [1, {MAX_QC_PASSES}] (got {max_qc_passes}).")
         out = os.path.abspath(out_dir)
         os.makedirs(out, exist_ok=True)
 

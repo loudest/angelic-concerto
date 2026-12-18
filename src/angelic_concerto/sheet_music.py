@@ -23,7 +23,15 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from .validator import safe_child_path, sanitize_filename_prefix
+from .validator import MAX_SCORE_TRACKS, load_json_bounded, safe_child_path, sanitize_filename_prefix
+
+_XML_INVALID_CTRL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+
+
+def _clean_xml_text(val: Any, fallback: str = "") -> str:
+    if val is None:
+        return fallback
+    return _XML_INVALID_CTRL_RE.sub("", str(val))
 
 # Standard print/tablet PDF page presets (width_inches, height_inches)
 PDF_PAGE_PRESETS: Dict[str, Tuple[float, float]] = {
@@ -289,7 +297,11 @@ def _build_bar_timeline(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int
     """Build exact per-bar metadata (start_sec, end_sec, bpm, key, fifths, mode, segment_name)."""
     segments = spec.get("segments") or []
     sr = int(spec.get("sample_rate", 48000))
+    if not (8000 <= sr <= 384000):
+        raise ValueError(f"Invalid sample_rate in score: {sr}")
     total_sec = float(spec.get("total_seconds", spec.get("total_samples", sr * 4) / float(sr)))
+    if not math.isfinite(total_sec) or total_sec < 0.0:
+        raise ValueError(f"Invalid total_seconds in score: {total_sec}")
 
     if not segments:
         num_bars = max(1, int(round(total_sec / 2.0)))
@@ -316,8 +328,8 @@ def _build_bar_timeline(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int
         if nb < 0 or (len(bars) + nb) > MAX_TOTAL_BARS:
             raise ValueError(f"Total bar count exceeds maximum allowed ({MAX_TOTAL_BARS}).")
         bpm = float(seg["bpm"])
-        if not math.isfinite(bpm) or bpm <= 0.0:
-            raise ValueError(f"Invalid segment BPM in score: {bpm}")
+        if not math.isfinite(bpm) or not (10.0 <= bpm <= 400.0):
+            raise ValueError(f"Invalid segment BPM in score: {bpm} (expected [10, 400]).")
         bar_sec = 240.0 / bpm
         s0 = float(seg["start_sec"])
         seg_key = seg.get("key")
@@ -429,12 +441,17 @@ def _prepare_parts(
     organized by layout (`full`, `condensed`, or `piano`).
     """
     sr = float(spec.get("sample_rate", 48000))
+    if not math.isfinite(sr) or not (8000.0 <= sr <= 384000.0):
+        raise ValueError(f"Invalid sample_rate in score: {sr}")
+    raw_tracks = spec.get("tracks", [])
+    if not isinstance(raw_tracks, list) or len(raw_tracks) > MAX_SCORE_TRACKS:
+        raise ValueError(f"Invalid tracks list in score (max {MAX_SCORE_TRACKS}).")
     bars, total_bars = _build_bar_timeline(spec)
     total_divs = total_bars * MEASURE_DIVS
 
     grouped: Dict[str, Dict[str, Any]] = {}
 
-    for t_idx, track in enumerate(spec.get("tracks", [])):
+    for t_idx, track in enumerate(raw_tracks):
         notes = track.get("notes") or []
         if not notes:
             continue
@@ -776,30 +793,32 @@ def export_musicxml(
     if layout not in VALID_SHEET_LAYOUTS:
         raise ValueError(f"Invalid sheet music layout '{layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
 
-    with open(score_json_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     bars, parts = _prepare_parts(spec, layout=layout, consolidate_articulations=consolidate_articulations)
     num_bars = len(bars)
 
     root = ET.Element("score-partwise", {"version": "4.0"})
     work = ET.SubElement(root, "work")
-    title = spec.get("title", "Angelic Concerto Symphony")
+    title = _clean_xml_text(spec.get("title", "Angelic Concerto Symphony"), "Angelic Concerto Symphony")
     ET.SubElement(work, "work-title").text = title
 
     ident = ET.SubElement(root, "identification")
     meta = spec.get("metadata") or {}
-    ET.SubElement(ident, "creator", {"type": "composer"}).text = meta.get("artist", "Angelic Concerto")
+    ET.SubElement(ident, "creator", {"type": "composer"}).text = _clean_xml_text(meta.get("artist", "Angelic Concerto"), "Angelic Concerto")
     enc = ET.SubElement(ident, "encoding")
     ET.SubElement(enc, "software").text = "Angelic Concerto Sheet Music Engine"
 
     part_list = ET.SubElement(root, "part-list")
     for p in parts:
         sp = ET.SubElement(part_list, "score-part", {"id": p["id"]})
-        ET.SubElement(sp, "part-name").text = p["name"]
-        ET.SubElement(sp, "part-abbreviation").text = p["abbr"]
+        p_name_clean = _clean_xml_text(p["name"], "Part")
+        ET.SubElement(sp, "part-name").text = p_name_clean
+        ET.SubElement(sp, "part-abbreviation").text = _clean_xml_text(p["abbr"], "Pt.")
         si = ET.SubElement(sp, "score-instrument", {"id": f"{p['id']}-I1"})
-        ET.SubElement(si, "instrument-name").text = p["name"]
+        ET.SubElement(si, "instrument-name").text = p_name_clean
         mi = ET.SubElement(sp, "midi-instrument", {"id": f"{p['id']}-I1"})
         ET.SubElement(mi, "midi-channel").text = "10" if p["is_perc"] else "1"
         ET.SubElement(mi, "midi-program").text = str(p["gm_program"])
@@ -868,7 +887,7 @@ def export_musicxml(
                 dir_el = ET.SubElement(m_el, "direction", {"placement": "above"})
                 if b["seg_start"]:
                     dt_w = ET.SubElement(dir_el, "direction-type")
-                    ET.SubElement(dt_w, "words", {"font-weight": "bold"}).text = b["seg_name"]
+                    ET.SubElement(dt_w, "words", {"font-weight": "bold"}).text = _clean_xml_text(b["seg_name"], "Movement")
                 if prev_bpm != b["bpm"]:
                     dt_m = ET.SubElement(dir_el, "direction-type")
                     met = ET.SubElement(dt_m, "metronome")
@@ -961,8 +980,9 @@ def _midi_chunk(tag: bytes, payload: bytes) -> bytes:
 
 def export_midi(score_json_path: str, out_path: str, consolidate_articulations: bool = True) -> Dict[str, Any]:
     """Export a compiled `score.json` to a Standard MIDI File (SMF Format 1, 480 TPQ)."""
-    with open(score_json_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     tpq = 480
     ticks_per_div = tpq // DIVISIONS  # 40 ticks per division
@@ -980,7 +1000,7 @@ def export_midi(score_json_path: str, out_path: str, consolidate_articulations: 
     for b in bars:
         tick = b["index"] * MEASURE_DIVS * ticks_per_div
         if prev_bpm != b["bpm"]:
-            us_per_qn = int(round(60_000_000.0 / b["bpm"]))
+            us_per_qn = max(1, min(0xFFFFFF, int(round(60_000_000.0 / b["bpm"]))))
             meta_events.append((tick, b"\xFF\x51\x03" + us_per_qn.to_bytes(3, "big")))
             prev_bpm = b["bpm"]
         if prev_key != (b["fifths"], b["mode"]):
@@ -1286,8 +1306,9 @@ def export_sheet_pdf(
     if layout not in VALID_SHEET_LAYOUTS:
         raise ValueError(f"Invalid sheet music layout '{layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
 
-    with open(score_json_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     bars, parts = _prepare_parts(spec, layout=layout, consolidate_articulations=True)
     if max_measures is not None:
@@ -1513,8 +1534,9 @@ def export_sheet_music(
     if pdf_layout not in VALID_SHEET_LAYOUTS:
         raise ValueError(f"Invalid PDF layout '{pdf_layout}'; expected one of {sorted(VALID_SHEET_LAYOUTS)}.")
 
-    with open(score_json_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    spec = load_json_bounded(score_json_path)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Score JSON must be an object: {score_json_path}")
 
     os.makedirs(out_dir, exist_ok=True)
     if not prefix:

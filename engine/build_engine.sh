@@ -88,7 +88,7 @@ build_go() {
         return 1
     fi
     echo "Compiling Angelic Concerto native Go SFZ DSP engine ($OS / go -buildmode=c-shared)..."
-    (cd "$GO_DIR" && CGO_ENABLED=1 go build -buildmode=c-shared -o "$OUT_GO" .)
+    (cd "$GO_DIR" && CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -o "$OUT_GO" .)
     rm -f "${OUT_GO%.$EXT}.h"
     echo "Built Go engine: $OUT_GO"
 }
@@ -99,9 +99,9 @@ build_cpp() {
         return 1
     fi
     echo "Compiling Angelic Concerto native C++20 SFZ DSP engine ($OS / $CXX)..."
-    local harden_flags=(-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra -Wformat -Wformat-security)
+    local harden_flags=(-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra -Wconversion -Wsign-conversion -Wformat -Wformat-security)
     if [[ "$OS" == "Linux" ]]; then
-        harden_flags+=(-D_FORTIFY_SOURCE=2)
+        harden_flags+=(-D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now -Wl,-z,noexecstack)
     fi
     "$CXX" "${harden_flags[@]}" "$SRC_CPP" -o "$OUT_CPP"
     echo "Built C++20 engine: $OUT_CPP"

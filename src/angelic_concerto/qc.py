@@ -1,7 +1,6 @@
 """Acoustic & mastering verification + visual waveform/spectrogram QC."""
 
 import atexit
-import json
 import math
 import os
 import shutil
@@ -9,6 +8,9 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import soundfile as sf
+
+from .sfz_parser import MAX_SAMPLE_CHANNELS
+from .validator import MAX_SCORE_TOTAL_SAMPLES, MAX_SCORE_TRACKS, load_json_bounded
 
 _TEMP_MPL_DIR: Optional[str] = None
 
@@ -37,11 +39,20 @@ def _db(x: float) -> float:
 
 def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = None) -> dict:
     """Analyze rendered master WAV for loudness proxy, peak, crest, phase correlation, 5-band PSD & tail silence."""
-    data, sr = sf.read(wav_path, always_2d=True)
+    info = sf.info(wav_path)
+    if info.samplerate < 8000 or info.samplerate > 384000 or info.frames <= 0 or info.frames > MAX_SCORE_TOTAL_SAMPLES:
+        raise ValueError(
+            f"WAV file has invalid sample rate ({info.samplerate} Hz) or frame count ({info.frames}): {wav_path}"
+        )
+    if not (1 <= info.channels <= MAX_SAMPLE_CHANNELS):
+        raise ValueError(f"WAV file channel count out of bounds ({info.channels}): {wav_path}")
+    data, sr = sf.read(wav_path, frames=info.frames, always_2d=True)
     if sr <= 0 or len(data) == 0:
         raise ValueError(f"WAV file has invalid sample rate or zero frames: {wav_path}")
     if data.shape[1] == 1:
         data = np.repeat(data, 2, axis=1)
+    elif data.shape[1] > 2:
+        data = data[:, :2]
     dur = len(data) / float(sr)
     peak = float(np.max(np.abs(data)))
     rms = float(np.sqrt(np.mean(data ** 2)))
@@ -53,11 +64,14 @@ def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = No
     segments = []
     title = os.path.basename(wav_path)
     if score_json_path and os.path.isfile(score_json_path):
-        with open(score_json_path, "r") as f:
-            spec = json.load(f)
-        title = spec.get("title", title)
-        for seg in spec.get("segments", []):
-            segments.append((seg["name"], float(seg["start_sec"]), float(seg["end_sec"])))
+        spec = load_json_bounded(score_json_path)
+        if isinstance(spec, dict):
+            title = str(spec.get("title", title))
+            for seg in spec.get("segments", []):
+                if isinstance(seg, dict) and "start_sec" in seg and "end_sec" in seg:
+                    t0_s, t1_s = float(seg["start_sec"]), float(seg["end_sec"])
+                    if math.isfinite(t0_s) and math.isfinite(t1_s):
+                        segments.append((str(seg.get("name", "Movement")), t0_s, t1_s))
     if not segments:
         segments = [("Full Master", 0.0, dur)]
 
@@ -70,7 +84,8 @@ def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = No
 
     section_stats = []
     for name, t0, t1 in segments:
-        s0, s1 = int(round(t0 * sr)), min(len(data), int(round(t1 * sr)))
+        s0 = max(0, min(len(data), int(round(t0 * sr))))
+        s1 = max(s0, min(len(data), int(round(t1 * sr))))
         seg = data[s0:s1]
         if len(seg) < 64:
             continue
@@ -129,7 +144,7 @@ def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = No
         ax1.fill_between(t_env, -rmss, rmss, color="#fbbf24", alpha=0.84, label="RMS")
         ax1.set_ylim(-1.05, 1.05)
         ax1.set_ylabel("Amplitude", color="#ecfdf5")
-        ax1.set_title(f"{title} — Acoustic & Mastering QC ({sr} Hz)", color="#fef3c7", fontsize=11.0, fontweight="bold")
+        ax1.set_title(f"{title} - Acoustic & Mastering QC ({sr} Hz)", color="#fef3c7", fontsize=11.0, fontweight="bold")
         ax1.legend(loc="upper right", facecolor="#0f3324", edgecolor="#34d399", labelcolor="#ecfdf5")
 
         ax2.specgram(mono[::2], NFFT=min(2048, max(256, len(mono[::2]) // 4)), Fs=sr // 2, noverlap=128, cmap="viridis", vmin=-110, vmax=-18)
@@ -215,11 +230,20 @@ def analyze_stem_separation(
             "stems": [],
         }
 
+    if len(wav_files) > MAX_SCORE_TRACKS:
+        raise ValueError(f"Stem directory contains too many WAV files ({len(wav_files)} > {MAX_SCORE_TRACKS}).")
+
     # Inspect metadata first so all stems align on a common 1-second grid without holding raw audio in RAM.
     max_frames = 0
     sr = 48000
     for idx, fname in enumerate(wav_files):
         info = sf.info(os.path.join(stem_dir, fname))
+        if not (8000 <= int(info.samplerate) <= 384000):
+            raise ValueError(f"Stem '{fname}' has invalid sample rate: {info.samplerate}")
+        if info.frames < 0 or info.frames > MAX_SCORE_TOTAL_SAMPLES:
+            raise ValueError(f"Stem '{fname}' frame count out of bounds: {info.frames}")
+        if not (1 <= info.channels <= MAX_SAMPLE_CHANNELS):
+            raise ValueError(f"Stem '{fname}' channel count out of bounds: {info.channels}")
         if idx == 0:
             sr = int(info.samplerate)
         max_frames = max(max_frames, int(info.frames))
@@ -331,10 +355,9 @@ def analyze_stem_separation(
 
     segments: List[Tuple[str, float, float]] = []
     if score_json_path and os.path.isfile(score_json_path):
-        with open(score_json_path, "r") as f:
-            spec = json.load(f)
+        spec = load_json_bounded(score_json_path)
         cur_t = 0.0
-        for seg in spec.get("segments", []):
+        for seg in (spec.get("segments", []) if isinstance(spec, dict) else []):
             if isinstance(seg, dict) and "start_sec" in seg and "end_sec" in seg:
                 segments.append((str(seg.get("name", "Movement")), float(seg["start_sec"]), float(seg["end_sec"])))
             elif isinstance(seg, (list, tuple)) and len(seg) >= 4:
