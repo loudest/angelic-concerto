@@ -1139,6 +1139,295 @@ class TestAngelicConcertoHarness(unittest.TestCase):
                 notes = f.read()
             self.assertIn("48 musicians", notes)
 
+    def test_security_preset_loading_and_path_confinement(self):
+        """Verify CLI preset sandboxing, stem filename validation, and path confinement helpers."""
+        from angelic_concerto.cli import _load_preset_module
+        from angelic_concerto.validator import safe_child_path, safe_stem_filename, sanitize_filename_prefix
+
+        # Bundled presets load cleanly without --allow-external-preset
+        mod = _load_preset_module("chronicles_of_the_mana_tree")
+        self.assertTrue(hasattr(mod, "compose"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_preset = os.path.join(tmp, "external_preset.py")
+            with open(ext_preset, "w", encoding="utf-8") as f:
+                f.write("MARKER = 'external_ok'\n")
+
+            # External preset blocked by default; path traversal blocked
+            with self.assertRaises(PermissionError):
+                _load_preset_module(ext_preset)
+            with self.assertRaises(PermissionError):
+                _load_preset_module("../README.md")
+
+            # Explicit opt-in permits external preset
+            ext_mod = _load_preset_module(ext_preset, allow_external=True)
+            self.assertEqual(ext_mod.MARKER, "external_ok")
+
+            # Path confinement and stem filename guards
+            self.assertEqual(safe_stem_filename("01_concert_grand_piano.wav"), "01_concert_grand_piano.wav")
+            for bad_name in ("../escape.wav", "/tmp/evil.wav", "sub/stem.wav", "-flag.wav", "bad.txt", "a\x00.wav"):
+                with self.assertRaises(ValueError):
+                    safe_stem_filename(bad_name)
+
+            inside = os.path.join(tmp, "sub", "ok.wav")
+            self.assertTrue(safe_child_path(tmp, "sub/ok.wav", allow_abs_within_base=False).startswith(os.path.realpath(tmp)))
+            with self.assertRaises(ValueError):
+                safe_child_path(tmp, "../outside.wav", allow_abs_within_base=False)
+            with self.assertRaises(ValueError):
+                safe_child_path(tmp, inside, allow_abs_within_base=False)
+
+            # Explicit traversal / XML-special sheet prefixes are safely sanitized
+            self.assertEqual(sanitize_filename_prefix('../../evil"name<>'), "evil_name")
+            self.assertFalse(sanitize_filename_prefix("---leading").startswith("-"))
+
+            # Renderer blocks path traversal in filename and sfz_files
+            irs = build_concert_hall_irs(48000)
+            bad_track_fname = {
+                "filename": "../escape.wav",
+                "sfz_files": ["inst.sfz"],
+                "notes": [[0, 4800, 69, 100]],
+            }
+            with self.assertRaises(ValueError):
+                render_one_track(bad_track_fname, 48000, 48000, tmp, irs, tmp)
+
+            bad_track_sfz = {
+                "filename": "ok.wav",
+                "sfz_files": ["../outside.sfz"],
+                "notes": [[0, 4800, 69, 100]],
+            }
+            with self.assertRaises(ValueError):
+                render_one_track(bad_track_sfz, 48000, 48000, tmp, irs, tmp)
+
+            # Renderer blocks invalid desks count
+            wav_p = os.path.join(tmp, "a4.wav")
+            sf.write(wav_p, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="PCM_16")
+            sfz_p = os.path.join(tmp, "ok.sfz")
+            with open(sfz_p, "w", encoding="utf-8") as f:
+                f.write("<region> sample=a4.wav lokey=0 hikey=127 pitch_keycenter=69\n")
+            for bad_desks in (0, -2, 64):
+                with self.assertRaises(ValueError):
+                    render_one_track(
+                        {"filename": "ok.wav", "sfz_files": ["ok.sfz"], "desks": bad_desks, "notes": [[0, 4800, 69, 100]]},
+                        48000, 48000, tmp, irs, tmp,
+                    )
+
+    def test_security_sfz_parser_traversal_macros_and_smpl(self):
+        """Verify SFZ parser blocks include/sample escapes, macro amplification, and bogus WAV smpl chunk sizes."""
+        import struct
+        from angelic_concerto.sfz_parser import clear_sample_cache, read_wav_smpl_loop
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lib_dir = os.path.join(tmp, "lib")
+            os.makedirs(lib_dir, exist_ok=True)
+            outside_sfz = os.path.join(tmp, "outside.sfz")
+            with open(outside_sfz, "w", encoding="utf-8") as f:
+                f.write("<region> sample=a.wav\n")
+
+            # 1. #include traversal blocked
+            inc_escape = os.path.join(lib_dir, "inc_escape.sfz")
+            with open(inc_escape, "w", encoding="utf-8") as f:
+                f.write('#include "../outside.sfz"\n')
+            with self.assertRaises(ValueError):
+                parse_sfz(inc_escape, allowed_root=lib_dir)
+
+            # 2. sample= traversal blocked
+            samp_escape = os.path.join(lib_dir, "samp_escape.sfz")
+            with open(samp_escape, "w", encoding="utf-8") as f:
+                f.write("<region> sample=../../etc/passwd\n")
+            with self.assertRaises(ValueError):
+                parse_sfz(samp_escape, allowed_root=lib_dir)
+
+            # 3. Single-pass macro expansion resists exponential chain amplification
+            macro_sfz = os.path.join(lib_dir, "macro_chain.sfz")
+            wav_ok = os.path.join(lib_dir, "ok.wav")
+            sf.write(wav_ok, np.zeros((1024, 2), dtype=np.float32), 48000, subtype="PCM_16")
+            with open(macro_sfz, "w", encoding="utf-8") as f:
+                f.write("#define $a XXXXXXXX\n")
+                for i in range(2, 26):
+                    k = "$" + ("a" * i)
+                    prev = "$" + ("a" * (i - 1))
+                    f.write(f"#define {k} {prev}{prev}\n")
+                f.write("<region> sample=ok.wav // uses " + ("$" + "a" * 25) + "\n")
+                f.write("<region> sample=ok.wav volume=0\n")
+            regs, _ = parse_sfz(macro_sfz, allowed_root=lib_dir)
+            self.assertGreaterEqual(len(regs), 1)
+
+            # 4. Bogus 4 GiB RIFF smpl chunk size does not cause memory allocation or crash
+            bogus_wav = os.path.join(lib_dir, "bogus_smpl.wav")
+            with open(bogus_wav, "wb") as f:
+                f.write(b"RIFF" + struct.pack("<I", 128) + b"WAVE")
+                f.write(b"smpl" + struct.pack("<I", 0xFFFFFFFF))
+                f.write(b"\x00" * 64)
+            self.assertEqual(read_wav_smpl_loop(bogus_wav), (-1, -1))
+            clear_sample_cache()
+
+    def test_security_llm_url_validation_and_gemini_header(self):
+        """Verify LLM URL scheme/host checks, model name validation, and Gemini API key header usage."""
+        from angelic_concerto.agent import LLMClient, _validate_api_url, _validate_model_name
+
+        # Allowed URLs
+        self.assertEqual(_validate_api_url("https://api.openai.com/v1"), "https://api.openai.com/v1")
+        self.assertEqual(
+            _validate_api_url("http://127.0.0.1:1234/v1", allow_http_loopback=True),
+            "http://127.0.0.1:1234/v1",
+        )
+        # Blocked URLs (file://, remote http://, embedded creds)
+        for bad_url in (
+            "file:///etc/passwd",
+            "http://evil.example.com/v1",
+            "http://127.0.0.1:1234/v1",
+            "https://user:pass@api.openai.com/v1",
+            "ftp://example.com/v1",
+        ):
+            with self.assertRaises(ValueError):
+                _validate_api_url(bad_url, allow_http_loopback=False)
+
+        for bad_model in ("../evil", "gemini?key=x", "model#frag", "bad model"):
+            with self.assertRaises(ValueError):
+                _validate_model_name(bad_model)
+
+        # Gemini must pass key in x-goog-api-key header, never in URL query string
+        captured = {}
+
+        def fake_post(self_client, url, payload, headers, *, allow_http_loopback=False):
+            captured["url"] = url
+            captured["headers"] = headers
+            return {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]}
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-secret-key"}), \
+             mock.patch.object(LLMClient, "_http_post_json", fake_post):
+            client = LLMClient(provider="gemini", model="gemini-2.5-pro")
+            res = client.complete_json("sys", "user")
+            self.assertEqual(res, {"ok": True})
+            self.assertNotIn("key=", captured["url"])
+            self.assertNotIn("test-secret-key", captured["url"])
+            self.assertEqual(captured["headers"].get("x-goog-api-key"), "test-secret-key")
+
+    def test_security_mxl_escaping_soundcraft_cleanup_and_resource_bounds(self):
+        """Verify MXL XML escaping, symlink-safe SoundCraft cache cleanup, and video/blueprint bounds."""
+        from angelic_concerto.soundcraft_bridge import _clear_cached_session_audio_files, encode_mp3
+
+        # Blueprint upper bounds & non-numeric type handling
+        huge_bp = {
+            "title": "Too Big",
+            "movements": [
+                {"name": f"M{i}", "bars": 4, "bpm": 80, "style": "pastoral", "chords": ["i"]}
+                for i in range(30)
+            ],
+        }
+        self.assertTrue(any("too many movements" in e.lower() for e in validate_blueprint(huge_bp)))
+
+        bad_types_bp = {
+            "title": "Bad Types",
+            "movements": [
+                {"name": "M1", "bars": "four", "bpm": "nan", "rubato_ms": -5, "transpose": 99, "dynamics": 999, "style": "pastoral", "chords": ["i"]}
+            ],
+        }
+        errs = validate_blueprint(bad_types_bp)
+        self.assertGreaterEqual(len(errs), 5)
+
+        # Video upper dimension & BPM guards
+        with self.assertRaises(ValueError):
+            parse_video_dimensions(dimensions="16000x9000")
+        with self.assertRaises(ValueError):
+            ConductorMap([("Bad", 0, 4, 0.0, 0.0)], sample_rate=48000)
+
+        # MXL container XML escaping + sanitized prefix
+        with tempfile.TemporaryDirectory() as tmp:
+            score_p = os.path.join(tmp, "score.json")
+            self._make_sample_orchestral_score(score_p)
+            mxl_p = os.path.join(tmp, 'quote"test&name.mxl')
+            export_musicxml(score_p, mxl_p, layout="piano")
+            with zipfile.ZipFile(mxl_p, "r") as zf:
+                container_xml = zf.read("META-INF/container.xml")
+            # Must parse cleanly as well-formed XML
+            c_root = ET.fromstring(container_xml)
+            rf = c_root.find(".//rootfile")
+            self.assertIsNotNone(rf)
+            self.assertIn(rf.attrib["full-path"], zf.namelist())
+
+            # SoundCraft Audio Files cache cleanup preserves non-WAV files and rejects symlinks
+            sess_dir = os.path.join(tmp, "sess")
+            af_dir = os.path.join(sess_dir, "Audio Files")
+            os.makedirs(af_dir, exist_ok=True)
+            wav_c = os.path.join(af_dir, "01_stem.wav")
+            keep_c = os.path.join(af_dir, "user_notes.txt")
+            with open(wav_c, "wb") as f:
+                f.write(b"RIFF")
+            with open(keep_c, "w", encoding="utf-8") as f:
+                f.write("keep me")
+            _clear_cached_session_audio_files(os.path.join(sess_dir, "master.scraft"))
+            self.assertFalse(os.path.exists(wav_c))
+            self.assertTrue(os.path.isfile(keep_c))
+
+            # Symlinked Audio Files directory must be rejected
+            sym_sess = os.path.join(tmp, "sym_sess")
+            os.makedirs(sym_sess, exist_ok=True)
+            os.symlink(af_dir, os.path.join(sym_sess, "Audio Files"))
+            with self.assertRaises(ValueError):
+                _clear_cached_session_audio_files(os.path.join(sym_sess, "master.scraft"))
+
+            # encode_mp3 rejects invalid bitrate
+            with self.assertRaises(ValueError):
+                encode_mp3(wav_c, os.path.join(tmp, "out.mp3"), bitrate="-evil")
+
+    def test_security_native_engines_asymmetric_cc_and_non_finite_ffi(self):
+        """Verify Rust, Go, and C++20 C-ABI entrypoints handle asymmetric CC buffers and NaN/Inf safely."""
+        import ctypes
+        from angelic_concerto.renderer import RegionDescC, SampleBufC, VoiceEventC
+
+        sr = 48000
+        wav = np.full((sr, 2), 0.25, dtype=np.float32)
+        sb = SampleBufC(
+            data=wav.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            num_frames=sr,
+            sample_rate=sr,
+            smpl_loop_start=-1,
+            smpl_loop_end=-1,
+        )
+        reg = RegionDescC(
+            sample_idx=0, lokey=0, hikey=127, pitch_keycenter=69, lovel=0, hivel=127,
+            seq_pos=0, seq_len=0,
+            xfin_lovel=-1.0, xfin_hivel=-1.0, xfout_lovel=-1.0, xfout_hivel=-1.0,
+            xfin_locc1=-1.0, xfin_hicc1=-1.0, xfout_locc1=-1.0, xfout_hicc1=-1.0,
+            tune_cents=0.0, transpose=0.0, volume_db=0.0, gain_cc1_db=0.0,
+            amp_veltrack=100.0, pan=0.0, offset=0,
+            ampeg_attack=float("inf"), ampeg_vel2attack=0.0, ampeg_hold=float("nan"),
+            ampeg_decay=1e12, ampeg_sustain=1.0, ampeg_release=1e12,
+            loop_mode=2, loop_start=-1, loop_end=-1,
+            cutoff_hz=6000.0, cutoff_cc1_hz=0.0, fil_veltrack_hz=0.0,
+            fil_keycenter=60, fil_keytrack=0.0, fil_poles=1,
+        )
+        ev = VoiceEventC(
+            start_frame=128, release_frame=2048, midi_note=69, velocity=100,
+            desk_detune_cents=0.0, desk_pan=0.0, desk_gain=1.0,
+            vib_rate_hz=float("inf"), vib_depth_cents=15.0, vib_delay_sec=0.0,
+            vib_phase0=float("nan"), rr_index=0,
+        )
+        num_blocks = (sr + 63) // 64
+        cc1 = np.full(num_blocks, 96.0, dtype=np.float32)
+        null_f = ctypes.POINTER(ctypes.c_float)()
+
+        for be in ("rust", "go", "cpp"):
+            try:
+                lib = get_native_lib(backend=be)
+            except FileNotFoundError:
+                continue
+            for p_cc1, p_cc11 in (
+                (cc1.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), null_f),
+                (null_f, cc1.ctypes.data_as(ctypes.POINTER(ctypes.c_float))),
+            ):
+                out = np.zeros((sr, 2), dtype=np.float32)
+                lib.render_sfz_track(
+                    ctypes.byref(sb), 1,
+                    ctypes.byref(reg), 1,
+                    ctypes.byref(ev), 1,
+                    p_cc1, p_cc11, num_blocks,
+                    out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    sr, sr,
+                )
+                self.assertTrue(np.isfinite(out).all(), f"Non-finite audio from backend={be}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -13,22 +14,44 @@ from .renderer import render_score
 from .sheet_music import export_sheet_music
 from .soundcraft_bridge import build_and_bounce_session, encode_mp3, open_session_in_soundcraft
 from .symphony_size import scale_score_for_symphony_size
+from .validator import safe_child_path
 from .video_export import export_score_video
+
+_BUNDLED_PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.py)?$")
 
 
 def _repo_root() -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
-def _load_preset_module(preset_name_or_path: str):
-    if os.path.isfile(preset_name_or_path):
-        path = os.path.abspath(preset_name_or_path)
+def _load_preset_module(preset_name_or_path: str, allow_external: bool = False):
+    if not isinstance(preset_name_or_path, str) or not preset_name_or_path.strip() or "\x00" in preset_name_or_path:
+        raise ValueError(f"Invalid preset specifier: {preset_name_or_path!r}")
+    presets_dir = os.path.realpath(os.path.join(_repo_root(), "presets"))
+    raw = preset_name_or_path.strip()
+
+    if _BUNDLED_PRESET_NAME_RE.fullmatch(raw):
+        name = raw[:-3] if raw.endswith(".py") else raw
+        path = safe_child_path(presets_dir, f"{name}.py", allow_abs_within_base=False)
     else:
-        name = preset_name_or_path[:-3] if preset_name_or_path.endswith(".py") else preset_name_or_path
-        path = os.path.join(_repo_root(), "presets", f"{name}.py")
+        resolved = os.path.realpath(raw)
+        in_presets = False
+        try:
+            in_presets = os.path.commonpath([presets_dir, resolved]) == presets_dir
+        except ValueError:
+            in_presets = False
+        if not in_presets and not allow_external:
+            raise PermissionError(
+                f"Refusing to execute external Python preset outside '{presets_dir}': {raw!r}. "
+                "Pass --allow-external-preset to explicitly opt in."
+            )
+        path = resolved
+
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Preset not found: {path}")
     spec = importlib.util.spec_from_file_location("angelic_preset", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load preset module: {path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -49,6 +72,7 @@ def main(argv=None):
 
     p_comp = sub.add_parser("compose", help="Generate a score JSON from a compositional preset.")
     p_comp.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or path to Python script.")
+    p_comp.add_argument("--allow-external-preset", action="store_true", help="Explicitly allow executing a preset Python script located outside presets/.")
     p_comp.add_argument("--out", required=True, help="Output score JSON path.")
     p_comp.add_argument("--symphony-size", default=None, help="Orchestra size: small (35), medium (65), large (100), x-large (200), or integer 16..200.")
 
@@ -106,6 +130,7 @@ def main(argv=None):
 
     p_run = sub.add_parser("run", help="Run the full autonomous end-to-end pipeline: compose -> render -> mix -> qc -> mp3.")
     p_run.add_argument("--preset", default="chronicles_of_the_mana_tree", help="Preset name or script path.")
+    p_run.add_argument("--allow-external-preset", action="store_true", help="Explicitly allow executing a preset Python script located outside presets/.")
     p_run.add_argument("--out-dir", default="output/chronicles_of_the_mana_tree", help="Output workspace directory.")
     p_run.add_argument("--sso-dir", default=None, help="Path to Sonatina Symphonic Orchestra directory.")
     p_run.add_argument("--backend", default=None, choices=["auto", "rust", "go", "cpp"], help="Native DSP engine backend override (auto prefers rust > go > cpp).")
@@ -139,7 +164,7 @@ def main(argv=None):
             cmd.append(args.dir)
         subprocess.run(cmd, check=True)
     elif args.command == "compose":
-        mod = _load_preset_module(args.preset)
+        mod = _load_preset_module(args.preset, allow_external=args.allow_external_preset)
         spec = mod.compose(args.out)
         if args.symphony_size is not None:
             spec = scale_score_for_symphony_size(spec, args.symphony_size)
@@ -203,7 +228,7 @@ def main(argv=None):
         wav_p = os.path.join(out, "master_48k24b.wav")
         mp3_p = os.path.join(out, "master_320k.mp3")
         png_p = os.path.join(out, "master_qc.png")
-        mod = _load_preset_module(args.preset)
+        mod = _load_preset_module(args.preset, allow_external=args.allow_external_preset)
         spec = mod.compose(score_p)
         if args.symphony_size is not None:
             spec = scale_score_for_symphony_size(spec, args.symphony_size)

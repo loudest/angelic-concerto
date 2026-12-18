@@ -9,8 +9,14 @@ import subprocess
 import time
 from typing import Dict
 
+from .validator import safe_child_path, safe_stem_filename
+
 DEFAULT_SOUNDCRAFT_BIN = "/Applications/Artcraft/SoundCraft.app/Contents/MacOS/SoundCraft"
 DEFAULT_SOUNDCRAFT_APP = "/Applications/Artcraft/SoundCraft.app"
+MAX_RPC_LINE_BYTES = 16 * 1024 * 1024
+ALLOWED_MP3_METADATA_KEYS = {
+    "title", "artist", "album", "genre", "comment", "date", "track", "composer", "symphony_size",
+}
 
 # Complementary per-bus 7-band EQ spectral pockets so every orchestral family sits in a
 # non-colliding frequency lane while preserving silky upper-air shimmer (8-16 kHz).
@@ -120,6 +126,8 @@ class SoundCraftClient:
             if not chunk:
                 raise RuntimeError(f"SoundCraft closed socket during {command}")
             self.buf += chunk
+            if len(self.buf) > MAX_RPC_LINE_BYTES:
+                raise RuntimeError(f"SoundCraft RPC response exceeded {MAX_RPC_LINE_BYTES} bytes during {command}")
         line, self.buf = self.buf.split(b"\n", 1)
         resp = json.loads(line.decode("utf-8"))
         if check and not resp.get("ok"):
@@ -179,13 +187,42 @@ def encode_mp3(wav_path: str, mp3_path: str, metadata: dict = None, bitrate: str
     ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
     if not os.path.isfile(ffmpeg):
         raise FileNotFoundError("ffmpeg not found on PATH or /opt/homebrew/bin/ffmpeg")
-    cmd = [ffmpeg, "-y", "-i", wav_path, "-codec:a", "libmp3lame", "-b:a", bitrate]
+    if not re.fullmatch(r"\d{2,3}k", str(bitrate)):
+        raise ValueError(f"Invalid MP3 bitrate: {bitrate!r}")
+    abs_wav = os.path.abspath(wav_path)
+    abs_mp3 = os.path.abspath(mp3_path)
+    cmd = [ffmpeg, "-y", "-i", abs_wav, "-codec:a", "libmp3lame", "-b:a", str(bitrate)]
     for k, v in (metadata or {}).items():
+        key_clean = str(k).strip().lower()
+        if key_clean not in ALLOWED_MP3_METADATA_KEYS:
+            continue
         if v:
-            cmd.extend(["-metadata", f"{k}={v}"])
-    cmd.append(mp3_path)
+            val_clean = str(v).replace("\x00", "").replace("\r", " ").replace("\n", " ").strip()
+            if val_clean:
+                cmd.extend(["-metadata", f"{key_clean}={val_clean}"])
+    cmd.append(abs_mp3)
     subprocess.run(cmd, check=True)
-    return mp3_path
+    return abs_mp3
+
+
+def _clear_cached_session_audio_files(session_path: str) -> None:
+    """Safely remove cached .wav copies in `<session_dir>/Audio Files` without following symlinks."""
+    af_dir = os.path.join(os.path.dirname(os.path.abspath(session_path)), "Audio Files")
+    if os.path.islink(af_dir):
+        raise ValueError(f"Refusing to clear symlinked Audio Files directory: {af_dir}")
+    if not os.path.isdir(af_dir):
+        return
+    with os.scandir(af_dir) as entries:
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            if entry.name.lower().endswith(".wav"):
+                os.unlink(entry.path)
+    try:
+        os.rmdir(af_dir)
+    except OSError:
+        # Leave directory intact if non-WAV user files exist inside it.
+        pass
 
 
 def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: str,
@@ -205,9 +242,7 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
 
     os.makedirs(os.path.dirname(os.path.abspath(session_path)), exist_ok=True)
     if clear_cached_audio_files:
-        af_dir = os.path.join(os.path.dirname(os.path.abspath(session_path)), "Audio Files")
-        if os.path.isdir(af_dir):
-            shutil.rmtree(af_dir)
+        _clear_cached_session_audio_files(session_path)
 
     proc, port = launch_soundcraft_headless(soundcraft_bin)
     sc = None
@@ -277,7 +312,8 @@ def build_and_bounce_session(score_json_path: str, stem_dir: str, session_path: 
 
         # Import stems & apply channel strips
         for tid, tcfg in track_ids:
-            fpath = os.path.join(stem_dir, tcfg["filename"])
+            safe_fname = safe_stem_filename(tcfg["filename"])
+            fpath = safe_child_path(stem_dir, safe_fname, allow_abs_within_base=False)
             if not os.path.isfile(fpath):
                 raise FileNotFoundError(f"Missing stem: {fpath}")
             sc.cmd("file.import_audio", {"path": fpath, "track": tid, "at": 0, "new_tracks": False})

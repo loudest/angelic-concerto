@@ -17,8 +17,40 @@ import glob
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 from typing import Dict, Optional, Union
+
+MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _validate_api_url(url: str, *, allow_http_loopback: bool = False) -> str:
+    """Validate LLM endpoint URLs: enforce HTTPS for remote hosts and block non-HTTP schemes."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("API URL must be a non-empty string.")
+    parsed = urllib.parse.urlparse(url.strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError(f"API URL is missing a valid hostname: {url!r}")
+    if parsed.username or parsed.password:
+        raise ValueError("API URL must not embed credentials.")
+    if scheme == "https":
+        return url.strip()
+    if scheme == "http" and allow_http_loopback and host in _LOOPBACK_HOSTS:
+        return url.strip()
+    raise ValueError(
+        f"Blocked insecure or unsupported API URL scheme/host: {url!r}. "
+        "Use https:// (or http://127.0.0.1 / http://localhost for local LM Studio)."
+    )
+
+
+def _validate_model_name(model: str) -> str:
+    if not isinstance(model, str) or not _MODEL_NAME_RE.fullmatch(model) or ".." in model:
+        raise ValueError(f"Invalid model identifier: {model!r}")
+    return model
 
 from .blueprint_compiler import compile_blueprint_to_score
 from .qc import analyze_master
@@ -110,24 +142,35 @@ class LLMClient:
             return self._call_anthropic(system_prompt, user_prompt)
         raise ValueError(f"Unsupported provider '{self.provider}'. Use gemini|openai|anthropic|lmstudio|local.")
 
-    def _http_post_json(self, url: str, payload: dict, headers: Dict[str, str]) -> dict:
+    def _http_post_json(
+        self,
+        url: str,
+        payload: dict,
+        headers: Dict[str, str],
+        *,
+        allow_http_loopback: bool = False,
+    ) -> dict:
+        safe_url = _validate_api_url(url, allow_http_loopback=allow_http_loopback)
         req = urllib.request.Request(
-            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+            safe_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
         )
         with urllib.request.urlopen(req, timeout=180) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_HTTP_RESPONSE_BYTES:
+                raise ValueError(f"LLM HTTP response exceeded {MAX_HTTP_RESPONSE_BYTES} bytes.")
+            return json.loads(raw.decode("utf-8"))
 
     def _call_gemini(self, system_prompt: str, user_prompt: str) -> dict:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
             raise EnvironmentError("GEMINI_API_KEY is not set.")
-        model = self.model or "gemini-2.5-pro"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        model = _validate_model_name(self.model or "gemini-2.5-pro")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         data = self._http_post_json(url, {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
-        }, {"Content-Type": "application/json"})
+        }, {"Content-Type": "application/json", "x-goog-api-key": api_key})
         text = data["candidates"][0]["content"]["parts"][0]["text"]
         return _extract_json(text)
 
@@ -135,10 +178,11 @@ class LLMClient:
         is_lms = self.provider == "lmstudio"
         base = (self.base_url or os.environ.get("LMSTUDIO_URL" if is_lms else "OPENAI_BASE_URL")
                 or ("http://127.0.0.1:1234/v1" if is_lms else "https://api.openai.com/v1")).rstrip("/")
+        base = _validate_api_url(base, allow_http_loopback=is_lms).rstrip("/")
         api_key = os.environ.get("OPENAI_API_KEY", "lm-studio" if is_lms else "")
         if not api_key and not is_lms:
             raise EnvironmentError("OPENAI_API_KEY is not set.")
-        model = self.model or ("local-model" if is_lms else "gpt-4.1")
+        model = _validate_model_name(self.model or ("local-model" if is_lms else "gpt-4.1"))
         data = self._http_post_json(f"{base}/chat/completions", {
             "model": model,
             "temperature": 0.7,
@@ -146,14 +190,15 @@ class LLMClient:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-        }, {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+        }, {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            allow_http_loopback=is_lms)
         return _extract_json(data["choices"][0]["message"]["content"])
 
     def _call_anthropic(self, system_prompt: str, user_prompt: str) -> dict:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if not api_key:
             raise EnvironmentError("ANTHROPIC_API_KEY is not set.")
-        model = self.model or "claude-sonnet-4-20250514"
+        model = _validate_model_name(self.model or "claude-sonnet-4-20250514")
         data = self._http_post_json("https://api.anthropic.com/v1/messages", {
             "model": model,
             "max_tokens": 4096,

@@ -16,6 +16,7 @@ from scipy.signal import butter, sosfilt
 from .acoustics import apply_hall_convolution, build_concert_hall_irs
 from .sfz_parser import load_sample_cached, parse_sfz
 from .symphony_size import scale_score_for_symphony_size
+from .validator import MAX_DESKS, MAX_SCORE_TOTAL_SAMPLES, safe_child_path, safe_stem_filename
 
 # Musical role-based headroom, stage-ER scaling, and Mid/Side stereo width profiles.
 # "ensemble" preserves 100% exact legacy `target_db` normalization for backwards compatibility;
@@ -247,15 +248,21 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
                      backend: Optional[str] = None):
     """Render one multi-desk symphonic stem via native C++20/Rust engine + 5-tier concert hall convolution."""
     t0 = time.time()
+    if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
+        raise ValueError(f"Invalid total_frames for rendering: {total_frames}")
+    if sr < 8000 or sr > 384000:
+        raise ValueError(f"Invalid sample rate for rendering: {sr}")
+
     lib = get_native_lib(backend=backend)
-    fname = tcfg["filename"]
+    fname = safe_stem_filename(tcfg["filename"])
+    out_path = safe_child_path(out_dir, fname, allow_abs_within_base=False)
 
     all_regions = []
     default_cc1 = 96.0
     for item in tcfg["sfz_files"]:
         rel, gdb = (item[0], float(item[1])) if isinstance(item, (list, tuple)) else (item, 0.0)
-        full_p = rel if os.path.isabs(rel) else os.path.join(sso_dir, rel)
-        regs, d_cc1 = parse_sfz(full_p, extra_gain_db=gdb)
+        full_p = safe_child_path(sso_dir, rel, allow_abs_within_base=True)
+        regs, d_cc1 = parse_sfz(full_p, extra_gain_db=gdb, allowed_root=sso_dir)
         all_regions.extend(regs)
         default_cc1 = d_cc1
 
@@ -266,7 +273,6 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
     used_pitches = set(int(n[2]) for n in notes)
     active_regions = [r for r in all_regions if any(r["lokey"] <= p <= r["hikey"] for p in used_pitches)]
 
-    out_path = os.path.join(out_dir, fname)
     if not active_regions:
         sf.write(out_path, np.zeros((total_frames, 2), dtype=np.float32), sr, subtype="PCM_24")
         return fname, -120.0, -120.0, 0.0
@@ -317,6 +323,8 @@ def render_one_track(tcfg: dict, total_frames: int, sr: int, out_dir: str, hall_
         )
 
     desks = int(tcfg.get("desks", 1))
+    if not (1 <= desks <= MAX_DESKS):
+        raise ValueError(f"Track '{fname}' desks={desks} out of allowed range [1, {MAX_DESKS}].")
     base_pan = float(tcfg.get("pan", 0.0))
     pan_spread = float(tcfg.get("pan_spread", 0.16))
     timing_ms = float(tcfg.get("timing_ms", 10.0))
@@ -443,6 +451,10 @@ def render_score(score_json_path: str, out_dir: str = None, sso_dir: str = None,
 
     sr = int(spec["sample_rate"])
     total_frames = int(spec["total_samples"])
+    if total_frames <= 0 or total_frames > MAX_SCORE_TOTAL_SAMPLES or total_frames > (2**31 // 2 - 1):
+        raise ValueError(f"Invalid total_samples in score: {total_frames}")
+    if sr < 8000 or sr > 384000:
+        raise ValueError(f"Invalid sample_rate in score: {sr}")
     stem_dir = out_dir or spec.get("out_dir") or os.path.join(os.path.dirname(score_json_path), "stems")
     os.makedirs(stem_dir, exist_ok=True)
     sso_root = resolve_sso_dir(sso_dir)

@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from .validator import safe_child_path, sanitize_filename_prefix
+
 # Standard print/tablet PDF page presets (width_inches, height_inches)
 PDF_PAGE_PRESETS: Dict[str, Tuple[float, float]] = {
     "letter": (8.5, 11.0),
@@ -308,6 +310,8 @@ def _build_bar_timeline(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int
     for seg_idx, seg in enumerate(segments):
         nb = int(seg["num_bars"])
         bpm = float(seg["bpm"])
+        if not math.isfinite(bpm) or bpm <= 0.0:
+            raise ValueError(f"Invalid segment BPM in score: {bpm}")
         bar_sec = 240.0 / bpm
         s0 = float(seg["start_sec"])
         seg_key = seg.get("key")
@@ -900,13 +904,19 @@ def export_musicxml(
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     if out_path.lower().endswith(".mxl"):
-        inner_name = os.path.splitext(os.path.basename(out_path))[0] + ".musicxml"
-        container = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<container><rootfiles>'
-            f'<rootfile full-path="{inner_name}" media-type="application/vnd.recordare.musicxml+xml"/>'
-            '</rootfiles></container>\n'
+        inner_stem = sanitize_filename_prefix(os.path.splitext(os.path.basename(out_path))[0], fallback="score")
+        inner_name = f"{inner_stem}.musicxml"
+        c_root = ET.Element("container")
+        c_rfs = ET.SubElement(c_root, "rootfiles")
+        ET.SubElement(
+            c_rfs,
+            "rootfile",
+            {
+                "full-path": inner_name,
+                "media-type": "application/vnd.recordare.musicxml+xml",
+            },
         )
+        container = ET.tostring(c_root, encoding="utf-8", xml_declaration=True) + b"\n"
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("META-INF/container.xml", container)
             zf.writestr(inner_name, xml_text.encode("utf-8"))
@@ -1249,6 +1259,8 @@ def export_sheet_pdf(
     `'tabloid'`, `'concert'`, `'conductor'`, `'ipad'`, or custom string like `'11x17'`,
     `'210x297mm'`) or explicit `page_width` / `page_height` in inches.
     """
+    from .qc import _ensure_secure_mplconfigdir
+    _ensure_secure_mplconfigdir()
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -1482,23 +1494,26 @@ def export_sheet_music(
     os.makedirs(out_dir, exist_ok=True)
     if not prefix:
         raw_t = spec.get("title", "angelic_concerto_score")
-        safe = "".join(c if c.isalnum() else "_" for c in raw_t).strip("_")
-        while "__" in safe:
-            safe = safe.replace("__", "_")
-        prefix = safe[:64] or "angelic_concerto_score"
+        prefix = sanitize_filename_prefix(raw_t, fallback="angelic_concerto_score")
+    else:
+        prefix = sanitize_filename_prefix(prefix, fallback="angelic_concerto_score")
 
     fmt_set = {fmt.lower().lstrip(".") for fmt in formats}
     outputs: Dict[str, Any] = {}
 
     if "musicxml" in fmt_set or "xml" in fmt_set:
-        p = os.path.join(out_dir, f"{prefix}_{layout}.musicxml")
+        p = safe_child_path(out_dir, f"{prefix}_{layout}.musicxml", allow_abs_within_base=False)
         outputs["musicxml"] = export_musicxml(score_json_path, p, layout=layout)
     if "mxl" in fmt_set:
-        p = os.path.join(out_dir, f"{prefix}_{layout}.mxl")
+        p = safe_child_path(out_dir, f"{prefix}_{layout}.mxl", allow_abs_within_base=False)
         outputs["mxl"] = export_musicxml(score_json_path, p, layout=layout)
     if "pdf" in fmt_set:
-        p = os.path.join(out_dir, f"{prefix}_{pdf_layout}.pdf")
-        png = os.path.join(out_dir, f"{prefix}_{pdf_layout}_page1.png") if preview_png else None
+        p = safe_child_path(out_dir, f"{prefix}_{pdf_layout}.pdf", allow_abs_within_base=False)
+        png = (
+            safe_child_path(out_dir, f"{prefix}_{pdf_layout}_page1.png", allow_abs_within_base=False)
+            if preview_png
+            else None
+        )
         outputs["pdf"] = export_sheet_pdf(
             score_json_path,
             p,
@@ -1509,7 +1524,7 @@ def export_sheet_music(
             page_height=page_height,
         )
     if "mid" in fmt_set or "midi" in fmt_set:
-        p = os.path.join(out_dir, f"{prefix}.mid")
+        p = safe_child_path(out_dir, f"{prefix}.mid", allow_abs_within_base=False)
         outputs["mid"] = export_midi(score_json_path, p)
 
     print(f"Exported sheet music ({', '.join(sorted(outputs.keys()))}) -> {out_dir}")

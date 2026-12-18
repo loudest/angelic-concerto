@@ -82,7 +82,10 @@ static inline const char* go_backend_name_cstr(void) {
 */
 import "C"
 
-import "unsafe"
+import (
+	"math"
+	"unsafe"
+)
 
 //export engine_backend_id
 func engine_backend_id() C.int32_t {
@@ -110,7 +113,9 @@ func render_sfz_track(
 	outSr C.int32_t,
 ) {
 	if samples == nil || regions == nil || events == nil || outStereo == nil ||
-		numSamples <= 0 || numRegions <= 0 || numEvents <= 0 || totalFrames <= 0 || outSr <= 0 {
+		numSamples <= 0 || numRegions <= 0 || numEvents <= 0 ||
+		totalFrames <= 0 || int64(totalFrames) > math.MaxInt32/2 ||
+		outSr <= 0 || outSr > 384000 {
 		return
 	}
 
@@ -119,7 +124,7 @@ func render_sfz_track(
 	for i := range cSamples {
 		s := &cSamples[i]
 		var dataSlice []float32
-		if s.data != nil && s.num_frames > 0 {
+		if s.data != nil && s.num_frames > 0 && int64(s.num_frames) <= math.MaxInt32/2 {
 			dataSlice = unsafe.Slice((*float32)(unsafe.Pointer(s.data)), int(s.num_frames)*2)
 		}
 		goSamples[i] = goSampleBuf{

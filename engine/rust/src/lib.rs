@@ -95,6 +95,17 @@ pub struct VoiceEvent {
 
 #[inline(always)]
 fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
+    if !v.is_finite() {
+        return lo;
+    }
+    v.clamp(lo, hi)
+}
+
+#[inline(always)]
+fn sanitize_time(v: f32, lo: f32, hi: f32) -> f32 {
+    if !v.is_finite() {
+        return lo;
+    }
     v.clamp(lo, hi)
 }
 
@@ -136,6 +147,9 @@ fn flush_denormal(x: f32) -> f32 {
 
 #[inline(always)]
 fn sample_cubic(stereo_data: &[f32], n: i32, pos: f64) -> (f32, f32) {
+    if !pos.is_finite() || n <= 0 || stereo_data.len() < (n as usize) * 2 {
+        return (0.0f32, 0.0f32);
+    }
     let i1 = pos.floor() as i32;
     let frac = (pos - (i1 as f64)) as f32;
     let last = n - 1;
@@ -199,6 +213,7 @@ pub extern "C" fn engine_backend_name() -> *const c_char {
 }
 
 /// Core safe Rust SFZ multi-desk DSP renderer invoked by `render_sfz_track`.
+#[allow(clippy::too_many_arguments)]
 fn render_sfz_track_safe(
     samples: &[SampleBuf],
     regions: &[RegionDesc],
@@ -210,11 +225,12 @@ fn render_sfz_track_safe(
     out_sr: i32,
 ) {
     let num_samples = samples.len() as i32;
-    let num_blocks = cc1_blocks.len().min(cc11_blocks.len()) as i32;
+    let num_cc1 = cc1_blocks.len() as i32;
+    let num_cc11 = cc11_blocks.len() as i32;
     let inv_out_sr = 1.0f64 / (out_sr as f64);
     let inv_out_sr_f = inv_out_sr as f32;
-    let has_cc1 = !cc1_blocks.is_empty();
-    let has_cc11 = !cc11_blocks.is_empty();
+    let has_cc1 = num_cc1 > 0;
+    let has_cc11 = num_cc11 > 0;
 
     for (ei_usize, ev) in events.iter().enumerate() {
         if ev.start_frame >= total_frames || ev.start_frame < 0 {
@@ -259,7 +275,12 @@ fn render_sfz_track_safe(
                 continue;
             }
             let sb = &samples[reg.sample_idx as usize];
-            if sb.num_frames < 16 || sb.data.is_null() || sb.sample_rate <= 0 {
+            if sb.num_frames < 16
+                || sb.num_frames > i32::MAX / 2
+                || sb.data.is_null()
+                || sb.sample_rate <= 0
+                || sb.sample_rate > 384_000
+            {
                 continue;
             }
 
@@ -321,7 +342,7 @@ fn render_sfz_track_safe(
             } else {
                 0.0f32
             };
-            let semitones = ((ev.midi_note - reg.pitch_keycenter) as f64)
+            let semitones = ((ev.midi_note as i64 - reg.pitch_keycenter as i64) as f64)
                 + (reg.transpose as f64)
                 + ((reg.tune_cents + ev.desk_detune_cents + micro_pitch_cents) as f64) / 100.0f64;
             let base_ratio =
@@ -358,24 +379,24 @@ fn render_sfz_track_safe(
             let mut pos = (sb.num_frames - 2).min(base_offset + desk_off) as f64;
 
             // Velocity-coupled attack softening + deterministic micro-variation
-            let raw_atk = (reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm).max(0.002f32);
+            let raw_atk = sanitize_time(reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm, 0.002f32, 60.0f32);
             let mut atk_s = if is_sustained {
-                ((raw_atk + softness * 0.042f32) * (1.0f32 + 0.14f32 * u_atk)).max(0.004f32)
+                sanitize_time((raw_atk + softness * 0.042f32) * (1.0f32 + 0.14f32 * u_atk), 0.004f32, 60.0f32)
             } else {
-                ((raw_atk + softness * 0.009f32) * (1.0f32 + 0.10f32 * u_atk)).max(0.002f32)
+                sanitize_time((raw_atk + softness * 0.009f32) * (1.0f32 + 0.10f32 * u_atk), 0.002f32, 60.0f32)
             };
             if desk_off > 64 {
                 atk_s = atk_s.max(0.014f32);
             }
-            let hold_s = reg.ampeg_hold.max(0.0f32);
-            let dec_s = reg.ampeg_decay.max(0.005f32);
+            let hold_s = sanitize_time(reg.ampeg_hold, 0.0f32, 60.0f32);
+            let dec_s = sanitize_time(reg.ampeg_decay, 0.005f32, 120.0f32);
             let sus_lvl = clampf(reg.ampeg_sustain, 0.0f32, 1.0f32);
-            let rel_s = reg.ampeg_release.max(0.02f32);
+            let rel_s = sanitize_time(reg.ampeg_release, 0.02f32, 120.0f32);
 
-            let atk_frames = ((atk_s * (out_sr as f32)) as i32).max(1);
-            let hold_frames = ((hold_s * (out_sr as f32)) as i32).max(0);
-            let dec_frames = ((dec_s * (out_sr as f32)) as i32).max(1);
-            let rel_frames = ((rel_s * (out_sr as f32)) as i32).max(1);
+            let atk_frames = ((atk_s as f64 * (out_sr as f64)) as i32).max(1);
+            let hold_frames = ((hold_s as f64 * (out_sr as f64)) as i32).max(0);
+            let dec_frames = ((dec_s as f64 * (out_sr as f64)) as i32).max(1);
+            let rel_frames = ((rel_s as f64 * (out_sr as f64)) as i32).max(1);
             let atk_curve_blend = if is_sustained {
                 clampf(0.25f32 + 0.75f32 * softness, 0.0f32, 1.0f32)
             } else {
@@ -418,7 +439,7 @@ fn render_sfz_track_safe(
             let mut lp2_r = 0.0f32;
             let mut keytrack_mult = 1.0f32;
             if has_sfz_filter && reg.fil_keytrack != 0.0f32 {
-                let kt_semi = ((ev.midi_note - reg.fil_keycenter) as f64)
+                let kt_semi = ((ev.midi_note as i64 - reg.fil_keycenter as i64) as f64)
                     * ((reg.fil_keytrack as f64) / 100.0f64);
                 keytrack_mult = clampf(2.0f64.powf(kt_semi / 12.0f64) as f32, 0.125f32, 8.0f32);
             }
@@ -434,7 +455,7 @@ fn render_sfz_track_safe(
             let rel_frame = if one_shot {
                 total_frames
             } else {
-                (ev.start_frame + 1).max(ev.release_frame)
+                ev.start_frame.saturating_add(1).max(ev.release_frame)
             };
             let mut in_release = false;
             let mut rel_age: i32 = 0;
@@ -470,10 +491,10 @@ fn render_sfz_track_safe(
                         let convex = t * (2.0f32 - t);
                         let s_curve = t * t * (3.0f32 - 2.0f32 * t);
                         env = lerpf(convex, s_curve, atk_curve_blend);
-                    } else if age < atk_frames + hold_frames {
+                    } else if age < atk_frames.saturating_add(hold_frames) {
                         env = 1.0f32;
                     } else if sus_lvl < 0.999f32 {
-                        let td = ((age - atk_frames - hold_frames) as f32) / (dec_frames as f32);
+                        let td = (age.saturating_sub(atk_frames).saturating_sub(hold_frames) as f32) / (dec_frames as f32);
                         env = lerpf(sus_lvl, 1.0f32, (-3.5f32 * td).exp());
                     } else {
                         env = 1.0f32;
@@ -490,17 +511,16 @@ fn render_sfz_track_safe(
                     }
                 }
 
-                let blk = if has_cc1 {
-                    (f >> 6).clamp(0, num_blocks - 1)
-                } else {
-                    0
-                };
+                let blk = if has_cc1 || has_cc11 { f >> 6 } else { 0 };
                 if blk != last_blk {
                     last_blk = blk;
-                    let b_idx = blk as usize;
-                    let cc1_val = if has_cc1 { cc1_blocks[b_idx] } else { 96.0f32 };
+                    let cc1_val = if has_cc1 {
+                        cc1_blocks[blk.clamp(0, num_cc1 - 1) as usize]
+                    } else {
+                        96.0f32
+                    };
                     let cc11_val = if has_cc11 {
-                        cc11_blocks[b_idx]
+                        cc11_blocks[blk.clamp(0, num_cc11 - 1) as usize]
                     } else {
                         116.0f32
                     };
@@ -539,11 +559,15 @@ fn render_sfz_track_safe(
                     cur_ratio *= 2.0f64.powf(vib_c / 1200.0f64);
                 }
 
-                if do_loop && pos >= (l_end as f64) {
+                if !cur_ratio.is_finite() || cur_ratio < 0.0f64 {
+                    cur_ratio = base_ratio;
+                }
+
+                if do_loop && pos.is_finite() && pos >= (l_end as f64) {
                     let loop_len = (l_end - l_start) as f64;
                     pos = (l_start as f64) + ((pos - (l_start as f64)) % loop_len);
                 }
-                if pos >= ((sb.num_frames - 2) as f64) || pos < 0.0f64 {
+                if !pos.is_finite() || pos >= ((sb.num_frames - 2) as f64) || pos < 0.0f64 {
                     break;
                 }
 
@@ -654,7 +678,9 @@ pub unsafe extern "C" fn render_sfz_track(
         || num_regions <= 0
         || num_events <= 0
         || total_frames <= 0
+        || total_frames > i32::MAX / 2
         || out_sr <= 0
+        || out_sr > 384_000
     {
         return;
     }
@@ -824,5 +850,115 @@ mod tests {
         assert!(out[..4800 * 2].iter().all(|&v| v == 0.0));
         let peak = out.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         assert!(peak > 0.05 && peak < 1.5, "unexpected peak={peak}");
+    }
+
+    #[test]
+    fn test_asymmetric_cc_buffers_and_non_finite_params_safe() {
+        let sr = 48_000i32;
+        let wav = vec![0.25f32; (sr as usize) * 2];
+        let sb = SampleBuf {
+            data: wav.as_ptr(),
+            num_frames: sr,
+            sample_rate: sr,
+            smpl_loop_start: -1,
+            smpl_loop_end: -1,
+        };
+        let mut reg = RegionDesc {
+            sample_idx: 0,
+            lokey: 0,
+            hikey: 127,
+            pitch_keycenter: 69,
+            lovel: 0,
+            hivel: 127,
+            seq_pos: 0,
+            seq_len: 0,
+            xfin_lovel: -1.0,
+            xfin_hivel: -1.0,
+            xfout_lovel: -1.0,
+            xfout_hivel: -1.0,
+            xfin_locc1: -1.0,
+            xfin_hicc1: -1.0,
+            xfout_locc1: -1.0,
+            xfout_hicc1: -1.0,
+            tune_cents: 0.0,
+            transpose: 0.0,
+            volume_db: 0.0,
+            gain_cc1_db: 0.0,
+            amp_veltrack: 100.0,
+            pan: 0.0,
+            offset: 0,
+            ampeg_attack: f32::INFINITY,
+            ampeg_vel2attack: 0.0,
+            ampeg_hold: f32::NAN,
+            ampeg_decay: 1e12,
+            ampeg_sustain: 1.0,
+            ampeg_release: 1e12,
+            loop_mode: 2,
+            loop_start: -1,
+            loop_end: -1,
+            cutoff_hz: 6000.0,
+            cutoff_cc1_hz: 0.0,
+            fil_veltrack_hz: 0.0,
+            fil_keycenter: 60,
+            fil_keytrack: 0.0,
+            fil_poles: 1,
+        };
+        let ev = VoiceEvent {
+            start_frame: 128,
+            release_frame: 2048,
+            midi_note: 69,
+            velocity: 100,
+            desk_detune_cents: 0.0,
+            desk_pan: 0.0,
+            desk_gain: 1.0,
+            vib_rate_hz: f32::INFINITY,
+            vib_depth_cents: 15.0,
+            vib_delay_sec: 0.0,
+            vib_phase0: f32::NAN,
+            rr_index: 0,
+        };
+        let num_blocks = ((sr + 63) / 64) as usize;
+        let cc1 = vec![96.0f32; num_blocks];
+        let mut out = vec![0.0f32; (sr as usize) * 2];
+
+        // Non-null cc1 with null cc11 must not panic or abort
+        unsafe {
+            render_sfz_track(
+                &sb,
+                1,
+                &reg,
+                1,
+                &ev,
+                1,
+                cc1.as_ptr(),
+                std::ptr::null(),
+                num_blocks as i32,
+                out.as_mut_ptr(),
+                sr,
+                sr,
+            );
+        }
+        assert!(out.iter().all(|v| v.is_finite()));
+
+        // Null cc1 with non-null cc11 and extreme loop/release
+        reg.ampeg_attack = 0.01;
+        out.fill(0.0);
+        unsafe {
+            render_sfz_track(
+                &sb,
+                1,
+                &reg,
+                1,
+                &ev,
+                1,
+                std::ptr::null(),
+                cc1.as_ptr(),
+                num_blocks as i32,
+                out.as_mut_ptr(),
+                sr,
+                sr,
+            );
+        }
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 }

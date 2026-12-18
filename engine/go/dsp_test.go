@@ -130,3 +130,78 @@ func TestRenderSFZTrackCoreSynthesizesFiniteAudio(t *testing.T) {
 		t.Fatalf("unexpected peak=%v", peak)
 	}
 }
+
+func TestAsymmetricCCBuffersAndNonFiniteParamsSafe(t *testing.T) {
+	const sr int32 = 48000
+	wav := make([]float32, int(sr)*2)
+	for i := range wav {
+		wav[i] = 0.25
+	}
+	samples := []goSampleBuf{{
+		data:          wav,
+		numFrames:     sr,
+		sampleRate:    sr,
+		smplLoopStart: -1,
+		smplLoopEnd:   -1,
+	}}
+	regions := []goRegionDesc{{
+		sampleIdx:      0,
+		lokey:          0,
+		hikey:          127,
+		pitchKeycenter: 69,
+		lovel:          0,
+		hivel:          127,
+		xfinLovel:      -1,
+		xfinHivel:      -1,
+		xfoutLovel:     -1,
+		xfoutHivel:     -1,
+		xfinLocc1:      -1,
+		xfinHicc1:      -1,
+		xfoutLocc1:     -1,
+		xfoutHicc1:     -1,
+		ampVeltrack:    100,
+		ampegAttack:    float32(math.Inf(1)),
+		ampegHold:      float32(math.NaN()),
+		ampegDecay:     1e12,
+		ampegSustain:   1.0,
+		ampegRelease:   1e12,
+		loopMode:       2,
+		loopStart:      -1,
+		loopEnd:        -1,
+		cutoffHz:       6000,
+		filKeycenter:   60,
+		filPoles:       1,
+	}}
+	events := []goVoiceEvent{{
+		startFrame:    128,
+		releaseFrame:  2048,
+		midiNote:      69,
+		velocity:      100,
+		deskGain:      1.0,
+		vibRateHz:     float32(math.Inf(1)),
+		vibDepthCents: 15.0,
+		vibDelaySec:   0.0,
+		vibPhase0:     float32(math.NaN()),
+	}}
+
+	numBlocks := int((sr + 63) / 64)
+	cc1 := make([]float32, numBlocks)
+	for i := range cc1 {
+		cc1[i] = 96
+	}
+	out := make([]float32, int(sr)*2)
+	renderSFZTrackCore(samples, regions, events, cc1, nil, out, sr, sr)
+	for i, v := range out {
+		if !isFinite32(v) {
+			t.Fatalf("non-finite sample at %d with nil cc11: %v", i, v)
+		}
+	}
+
+	out = make([]float32, int(sr)*2)
+	renderSFZTrackCore(samples, regions, events, nil, cc1, out, sr, sr)
+	for i, v := range out {
+		if !isFinite32(v) {
+			t.Fatalf("non-finite sample at %d with nil cc1: %v", i, v)
+		}
+	}
+}

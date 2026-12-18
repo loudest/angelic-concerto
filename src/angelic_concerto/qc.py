@@ -1,11 +1,27 @@
 """Acoustic & mastering verification + visual waveform/spectrogram QC."""
 
+import atexit
 import json
 import math
 import os
+import shutil
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import soundfile as sf
+
+_TEMP_MPL_DIR: Optional[str] = None
+
+
+def _ensure_secure_mplconfigdir() -> None:
+    """Create a private 0700 temp directory for Matplotlib config if MPLCONFIGDIR is unset."""
+    global _TEMP_MPL_DIR
+    if os.environ.get("MPLCONFIGDIR"):
+        return
+    if _TEMP_MPL_DIR is None:
+        _TEMP_MPL_DIR = tempfile.mkdtemp(prefix="angelic_mpl_")
+        atexit.register(lambda d=_TEMP_MPL_DIR: shutil.rmtree(d, ignore_errors=True))
+    os.environ["MPLCONFIGDIR"] = _TEMP_MPL_DIR
 
 SEPARATION_BANDS: List[Tuple[str, float, float]] = [
     ("low", 40.0, 250.0),
@@ -86,7 +102,7 @@ def analyze_master(wav_path: str, score_json_path: str = None, out_png: str = No
         section_stats.append({"name": name, "t0": t0, "t1": t1, "peak_db": p, "rms_db": r, "corr": corr, "bands": bands})
 
     if out_png:
-        os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl")
+        _ensure_secure_mplconfigdir()
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt

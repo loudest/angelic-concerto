@@ -99,7 +99,11 @@ build_cpp() {
         return 1
     fi
     echo "Compiling Angelic Concerto native C++20 SFZ DSP engine ($OS / $CXX)..."
-    "$CXX" -O3 -std=c++20 -shared -fPIC "$SRC_CPP" -o "$OUT_CPP"
+    local harden_flags=(-O3 -std=c++20 -shared -fPIC -fstack-protector-strong -Wall -Wextra)
+    if [[ "$OS" == "Linux" ]]; then
+        harden_flags+=(-D_FORTIFY_SOURCE=2)
+    fi
+    "$CXX" "${harden_flags[@]}" "$SRC_CPP" -o "$OUT_CPP"
     echo "Built C++20 engine: $OUT_CPP"
 }
 

@@ -26,7 +26,13 @@ inline constexpr double kPi = std::numbers::pi;
 inline constexpr float kPiF = std::numbers::pi_v<float>;
 inline constexpr float kHalfPiF = std::numbers::pi_v<float> * 0.5f;
 
-[[nodiscard]] constexpr float clampf(float v, float lo, float hi) noexcept {
+[[nodiscard]] inline float clampf(float v, float lo, float hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    return std::clamp(v, lo, hi);
+}
+
+[[nodiscard]] inline float sanitize_time(float v, float lo, float hi) noexcept {
+    if (!std::isfinite(v)) return lo;
     return std::clamp(v, lo, hi);
 }
 
@@ -54,6 +60,11 @@ inline constexpr float kHalfPiF = std::numbers::pi_v<float> * 0.5f;
 }
 
 inline void sample_cubic(std::span<const float> stereo_data, int32_t n, double pos, float& outL, float& outR) noexcept {
+    if (!std::isfinite(pos) || n <= 0 || stereo_data.size() < static_cast<std::size_t>(n) * 2u) [[unlikely]] {
+        outL = 0.0f;
+        outR = 0.0f;
+        return;
+    }
     const int32_t i1 = static_cast<int32_t>(std::floor(pos));
     const float frac = static_cast<float>(pos - static_cast<double>(i1));
     const int32_t last = n - 1;
@@ -192,7 +203,8 @@ void render_sfz_track(
     int32_t out_sr
 ) {
     if (!samples || !regions || !events || !out_stereo || num_samples <= 0 || num_regions <= 0 ||
-        num_events <= 0 || total_frames <= 0 || out_sr <= 0) [[unlikely]] {
+        num_events <= 0 || total_frames <= 0 || total_frames > (INT32_MAX / 2) ||
+        out_sr <= 0 || out_sr > 384000) [[unlikely]] {
         return;
     }
 
@@ -213,6 +225,8 @@ void render_sfz_track(
     const float inv_out_sr_f = static_cast<float>(inv_out_sr);
     const bool has_cc1 = !cc1_span.empty();
     const bool has_cc11 = !cc11_span.empty();
+    const int32_t num_cc1 = static_cast<int32_t>(cc1_span.size());
+    const int32_t num_cc11 = static_cast<int32_t>(cc11_span.size());
 
     for (int32_t ei = 0; ei < num_events; ++ei) {
         const VoiceEvent& ev = event_span[static_cast<std::size_t>(ei)];
@@ -246,7 +260,8 @@ void render_sfz_track(
             }
             if (reg.sample_idx < 0 || reg.sample_idx >= num_samples) [[unlikely]] continue;
             const SampleBuf& sb = sample_span[static_cast<std::size_t>(reg.sample_idx)];
-            if (sb.num_frames < 16 || sb.data == nullptr || sb.sample_rate <= 0) [[unlikely]] continue;
+            if (sb.num_frames < 16 || sb.num_frames > (INT32_MAX / 2) || sb.data == nullptr ||
+                sb.sample_rate <= 0 || sb.sample_rate > 384000) [[unlikely]] continue;
 
             const std::span<const float> sb_data(sb.data, static_cast<std::size_t>(sb.num_frames) * 2u);
 
@@ -285,7 +300,7 @@ void render_sfz_track(
             if (!one_shot || std::fabs(ev.desk_detune_cents) > 1e-4f) {
                 micro_pitch_cents = (is_sustained ? 1.15f : 0.75f) * u_pitch;
             }
-            const double semitones = static_cast<double>(ev.midi_note - reg.pitch_keycenter)
+            const double semitones = static_cast<double>(static_cast<int64_t>(ev.midi_note) - static_cast<int64_t>(reg.pitch_keycenter))
                                    + static_cast<double>(reg.transpose)
                                    + static_cast<double>(reg.tune_cents + ev.desk_detune_cents + micro_pitch_cents) / 100.0;
             const double base_ratio = std::pow(2.0, semitones / 12.0) * (static_cast<double>(sb.sample_rate) * inv_out_sr);
@@ -311,23 +326,24 @@ void render_sfz_track(
             double pos = static_cast<double>(std::min(sb.num_frames - 2, base_offset + desk_off));
 
             // Velocity-coupled attack softening + deterministic micro-variation (soft notes bloom slower than ff)
-            const float raw_atk = std::max(0.002f, reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm);
+            const float raw_atk = sanitize_time(reg.ampeg_attack + reg.ampeg_vel2attack * vel_norm, 0.002f, 60.0f);
             float atk_s = is_sustained
-                ? std::max(0.004f, (raw_atk + softness * 0.042f) * (1.0f + 0.14f * u_atk))
-                : std::max(0.002f, (raw_atk + softness * 0.009f) * (1.0f + 0.10f * u_atk));
+                ? sanitize_time((raw_atk + softness * 0.042f) * (1.0f + 0.14f * u_atk), 0.004f, 60.0f)
+                : sanitize_time((raw_atk + softness * 0.009f) * (1.0f + 0.10f * u_atk), 0.002f, 60.0f);
             if (desk_off > 64) {
                 // Guarantee smooth click-free fade-in whenever desk sample-start is offset into waveform
                 atk_s = std::max(atk_s, 0.014f);
             }
-            const float hold_s = std::max(0.0f, reg.ampeg_hold);
-            const float dec_s = std::max(0.005f, reg.ampeg_decay);
+            const float hold_s = sanitize_time(reg.ampeg_hold, 0.0f, 60.0f);
+            const float dec_s = sanitize_time(reg.ampeg_decay, 0.005f, 120.0f);
             const float sus_lvl = clampf(reg.ampeg_sustain, 0.0f, 1.0f);
-            const float rel_s = std::max(0.02f, reg.ampeg_release);
+            const float rel_s = sanitize_time(reg.ampeg_release, 0.02f, 120.0f);
 
-            const int32_t atk_frames = std::max(1, static_cast<int32_t>(atk_s * out_sr));
-            const int32_t hold_frames = std::max(0, static_cast<int32_t>(hold_s * out_sr));
-            const int32_t dec_frames = std::max(1, static_cast<int32_t>(dec_s * out_sr));
-            const int32_t rel_frames = std::max(1, static_cast<int32_t>(rel_s * out_sr));
+            const double out_sr_d = static_cast<double>(out_sr);
+            const int32_t atk_frames = std::max(1, static_cast<int32_t>(static_cast<double>(atk_s) * out_sr_d));
+            const int32_t hold_frames = std::max(0, static_cast<int32_t>(static_cast<double>(hold_s) * out_sr_d));
+            const int32_t dec_frames = std::max(1, static_cast<int32_t>(static_cast<double>(dec_s) * out_sr_d));
+            const int32_t rel_frames = std::max(1, static_cast<int32_t>(static_cast<double>(rel_s) * out_sr_d));
             const float atk_curve_blend = is_sustained
                 ? clampf(0.25f + 0.75f * softness, 0.0f, 1.0f)
                 : clampf(0.65f * softness, 0.0f, 0.85f);
@@ -352,7 +368,7 @@ void render_sfz_track(
             float lp1L = 0.0f, lp1R = 0.0f, lp2L = 0.0f, lp2R = 0.0f;
             float keytrack_mult = 1.0f;
             if (has_sfz_filter && reg.fil_keytrack != 0.0f) {
-                const double kt_semi = static_cast<double>(ev.midi_note - reg.fil_keycenter) * (reg.fil_keytrack / 100.0);
+                const double kt_semi = static_cast<double>(static_cast<int64_t>(ev.midi_note) - static_cast<int64_t>(reg.fil_keycenter)) * (static_cast<double>(reg.fil_keytrack) / 100.0);
                 keytrack_mult = clampf(static_cast<float>(std::pow(2.0, kt_semi / 12.0)), 0.125f, 8.0f);
             }
             const float note_bright_var = 1.0f + (has_sfz_filter ? 0.09f : 0.11f) * u_flt;
@@ -362,13 +378,20 @@ void render_sfz_track(
                 ? (static_cast<double>(u_scoop) * 2.0)
                 : 0.0;
 
-            const int32_t rel_frame = one_shot ? total_frames : std::max(ev.start_frame + 1, ev.release_frame);
+            const int64_t rel_frame_64 = one_shot
+                ? static_cast<int64_t>(total_frames)
+                : std::max(static_cast<int64_t>(ev.start_frame) + 1, static_cast<int64_t>(ev.release_frame));
+            const int32_t rel_frame = static_cast<int32_t>(std::min<int64_t>(total_frames, rel_frame_64));
             bool in_release = false;
             int32_t rel_age = 0;
             float env = 0.0f;
             float rel_start_env = 1.0f;
 
-            const int32_t max_end = one_shot ? total_frames : std::min(total_frames, rel_frame + rel_frames + 64);
+            const int64_t end_cand = rel_frame_64 + static_cast<int64_t>(rel_frames) + 64;
+            const int32_t max_end = one_shot
+                ? total_frames
+                : static_cast<int32_t>(std::min<int64_t>(total_frames, end_cand));
+            const int64_t atk_plus_hold = static_cast<int64_t>(atk_frames) + static_cast<int64_t>(hold_frames);
 
             int32_t last_blk = -1;
             float cc1_norm = 0.75f;
@@ -393,10 +416,10 @@ void render_sfz_track(
                         const float convex = t * (2.0f - t);
                         const float s_curve = t * t * (3.0f - 2.0f * t);
                         env = std::lerp(convex, s_curve, atk_curve_blend);
-                    } else if (age < atk_frames + hold_frames) {
+                    } else if (static_cast<int64_t>(age) < atk_plus_hold) {
                         env = 1.0f;
                     } else if (sus_lvl < 0.999f) {
-                        const float td = static_cast<float>(age - atk_frames - hold_frames) / static_cast<float>(dec_frames);
+                        const float td = static_cast<float>(static_cast<int64_t>(age) - atk_plus_hold) / static_cast<float>(dec_frames);
                         env = std::lerp(sus_lvl, 1.0f, std::exp(-3.5f * td));
                     } else {
                         env = 1.0f;
@@ -409,12 +432,15 @@ void render_sfz_track(
                     if (env < 1e-5f) [[unlikely]] break;
                 }
 
-                const int32_t blk = has_cc1 ? std::clamp(f >> 6, 0, num_blocks - 1) : 0;
+                const int32_t blk = (has_cc1 || has_cc11) ? (f >> 6) : 0;
                 if (blk != last_blk) {
                     last_blk = blk;
-                    const auto b_idx = static_cast<std::size_t>(blk);
-                    const float cc1_val = has_cc1 ? cc1_span[b_idx] : 96.0f;
-                    const float cc11_val = has_cc11 ? cc11_span[b_idx] : 116.0f;
+                    const float cc1_val = has_cc1
+                        ? cc1_span[static_cast<std::size_t>(std::clamp(blk, 0, num_cc1 - 1))]
+                        : 96.0f;
+                    const float cc11_val = has_cc11
+                        ? cc11_span[static_cast<std::size_t>(std::clamp(blk, 0, num_cc11 - 1))]
+                        : 116.0f;
                     cc1_norm = clampf(cc1_val / 127.0f, 0.0f, 1.0f);
                     cc11_norm = clampf(cc11_val / 127.0f, 0.0f, 1.0f);
                     cc1_xf = calc_xf(cc1_val, reg.xfin_locc1, reg.xfin_hicc1, reg.xfout_locc1, reg.xfout_hicc1);
@@ -439,11 +465,15 @@ void render_sfz_track(
                     cur_ratio *= std::pow(2.0, vib_c / 1200.0);
                 }
 
-                if (do_loop && pos >= static_cast<double>(l_end)) {
+                if (!std::isfinite(cur_ratio) || cur_ratio < 0.0) [[unlikely]] {
+                    cur_ratio = base_ratio;
+                }
+
+                if (do_loop && std::isfinite(pos) && pos >= static_cast<double>(l_end)) {
                     const double loop_len = static_cast<double>(l_end - l_start);
                     pos = static_cast<double>(l_start) + std::fmod(pos - static_cast<double>(l_start), loop_len);
                 }
-                if (pos >= static_cast<double>(sb.num_frames - 2) || pos < 0.0) [[unlikely]] {
+                if (!std::isfinite(pos) || pos >= static_cast<double>(sb.num_frames - 2) || pos < 0.0) [[unlikely]] {
                     break;
                 }
 

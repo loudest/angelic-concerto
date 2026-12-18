@@ -50,6 +50,10 @@ class ConductorMap:
         cur_t = 0.0
         for seg_idx, seg in enumerate(segments):
             name, sb, nb, bpm, rub = seg[0], int(seg[1]), int(seg[2]), float(seg[3]), float(seg[4])
+            if not math.isfinite(bpm) or bpm <= 0.0:
+                raise ValueError(f"Segment '{name}' has invalid BPM: {bpm}")
+            if nb < 0:
+                raise ValueError(f"Segment '{name}' has negative num_bars: {nb}")
             key_label = seg[5] if len(seg) > 5 else None
             t_start = cur_t
             bar_sec = 4.0 * 60.0 / bpm
@@ -691,7 +695,10 @@ def audit_score_collisions(payload: Dict[str, Any]) -> Dict[str, Any]:
         sb = int(seg["start_bar"])
         nb = int(seg["num_bars"])
         t0 = float(seg["start_sec"])
-        bar_sec = 4.0 * 60.0 / float(seg["bpm"])
+        seg_bpm = float(seg["bpm"])
+        if not math.isfinite(seg_bpm) or seg_bpm <= 0.0:
+            raise ValueError(f"Segment '{seg.get('name', '?')}' has invalid BPM: {seg_bpm}")
+        bar_sec = 4.0 * 60.0 / seg_bpm
         for i in range(nb):
             b = sb + i
             if 0 <= b < total_bars:

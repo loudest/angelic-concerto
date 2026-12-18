@@ -91,6 +91,22 @@ type goVoiceEvent struct {
 }
 
 func clampf(v, lo, hi float32) float32 {
+	if !isFinite32(v) {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func sanitizeTime(v, lo, hi float32) float32 {
+	if !isFinite32(v) {
+		return lo
+	}
 	if v < lo {
 		return lo
 	}
@@ -148,6 +164,9 @@ func isFinite64(x float64) bool {
 }
 
 func sampleCubic(stereoData []float32, n int32, pos float64) (float32, float32) {
+	if !isFinite64(pos) || n <= 0 || len(stereoData) < int(n)*2 {
+		return 0.0, 0.0
+	}
 	i1 := int32(math.Floor(pos))
 	frac := float32(pos - float64(i1))
 	last := n - 1
@@ -206,18 +225,19 @@ func renderSFZTrackCore(
 	outSr int32,
 ) {
 	numSamples := int32(len(samples))
-	numBlocks := int32(len(cc1Blocks))
-	if int32(len(cc11Blocks)) < numBlocks {
-		numBlocks = int32(len(cc11Blocks))
-	}
-	if numSamples <= 0 || len(regions) == 0 || len(events) == 0 || totalFrames <= 0 || outSr <= 0 {
+	numCC1 := int32(len(cc1Blocks))
+	numCC11 := int32(len(cc11Blocks))
+	if numSamples <= 0 || len(regions) == 0 || len(events) == 0 ||
+		totalFrames <= 0 || int64(totalFrames) > math.MaxInt32/2 ||
+		len(outStereo) < int(totalFrames)*2 ||
+		outSr <= 0 || outSr > 384000 {
 		return
 	}
 
 	invOutSr := 1.0 / float64(outSr)
 	invOutSrF := float32(invOutSr)
-	hasCC1 := len(cc1Blocks) > 0 && numBlocks > 0
-	hasCC11 := len(cc11Blocks) > 0 && numBlocks > 0
+	hasCC1 := numCC1 > 0
+	hasCC11 := numCC11 > 0
 
 	for ei := range events {
 		ev := &events[ei]
@@ -263,7 +283,8 @@ func renderSFZTrackCore(
 				continue
 			}
 			sb := &samples[reg.sampleIdx]
-			if sb.numFrames < 16 || len(sb.data) < int(sb.numFrames)*2 || sb.sampleRate <= 0 {
+			if sb.numFrames < 16 || int64(sb.numFrames) > math.MaxInt32/2 ||
+				len(sb.data) < int(sb.numFrames)*2 || sb.sampleRate <= 0 || sb.sampleRate > 384000 {
 				continue
 			}
 
@@ -311,7 +332,7 @@ func renderSFZTrackCore(
 					microPitchCents = 0.75 * uPitch
 				}
 			}
-			semitones := float64(ev.midiNote-reg.pitchKeycenter) +
+			semitones := float64(int64(ev.midiNote)-int64(reg.pitchKeycenter)) +
 				float64(reg.transpose) +
 				float64(reg.tuneCents+ev.deskDetuneCents+microPitchCents)/100.0
 			baseRatio := math.Pow(2.0, semitones/12.0) * (float64(sb.sampleRate) * invOutSr)
@@ -353,52 +374,34 @@ func renderSFZTrackCore(
 			}
 			pos := float64(startPos)
 
-			rawAtk := reg.ampegAttack + reg.ampegVel2Attack*velNorm
-			if rawAtk < 0.002 {
-				rawAtk = 0.002
-			}
+			rawAtk := sanitizeTime(reg.ampegAttack+reg.ampegVel2Attack*velNorm, 0.002, 60.0)
 			var atkS float32
 			if isSustained {
-				atkS = (rawAtk + softness*0.042) * (1.0 + 0.14*uAtk)
-				if atkS < 0.004 {
-					atkS = 0.004
-				}
+				atkS = sanitizeTime((rawAtk+softness*0.042)*(1.0+0.14*uAtk), 0.004, 60.0)
 			} else {
-				atkS = (rawAtk + softness*0.009) * (1.0 + 0.10*uAtk)
-				if atkS < 0.002 {
-					atkS = 0.002
-				}
+				atkS = sanitizeTime((rawAtk+softness*0.009)*(1.0+0.10*uAtk), 0.002, 60.0)
 			}
 			if deskOff > 64 && atkS < 0.014 {
 				atkS = 0.014
 			}
-			holdS := reg.ampegHold
-			if holdS < 0.0 {
-				holdS = 0.0
-			}
-			decS := reg.ampegDecay
-			if decS < 0.005 {
-				decS = 0.005
-			}
+			holdS := sanitizeTime(reg.ampegHold, 0.0, 60.0)
+			decS := sanitizeTime(reg.ampegDecay, 0.005, 120.0)
 			susLvl := clampf(reg.ampegSustain, 0.0, 1.0)
-			relS := reg.ampegRelease
-			if relS < 0.02 {
-				relS = 0.02
-			}
+			relS := sanitizeTime(reg.ampegRelease, 0.02, 120.0)
 
-			atkFrames := int32(atkS * float32(outSr))
+			atkFrames := int32(float64(atkS) * float64(outSr))
 			if atkFrames < 1 {
 				atkFrames = 1
 			}
-			holdFrames := int32(holdS * float32(outSr))
+			holdFrames := int32(float64(holdS) * float64(outSr))
 			if holdFrames < 0 {
 				holdFrames = 0
 			}
-			decFrames := int32(decS * float32(outSr))
+			decFrames := int32(float64(decS) * float64(outSr))
 			if decFrames < 1 {
 				decFrames = 1
 			}
-			relFrames := int32(relS * float32(outSr))
+			relFrames := int32(float64(relS) * float64(outSr))
 			if relFrames < 1 {
 				relFrames = 1
 			}
@@ -432,7 +435,7 @@ func renderSFZTrackCore(
 			var lp1L, lp1R, lp2L, lp2R float32
 			keytrackMult := float32(1.0)
 			if hasSFZFilter && reg.filKeytrack != 0.0 {
-				ktSemi := float64(ev.midiNote-reg.filKeycenter) * (float64(reg.filKeytrack) / 100.0)
+				ktSemi := float64(int64(ev.midiNote)-int64(reg.filKeycenter)) * (float64(reg.filKeytrack) / 100.0)
 				keytrackMult = clampf(float32(math.Pow(2.0, ktSemi/12.0)), 0.125, 8.0)
 			}
 			noteBrightVar := float32(1.0) + 0.11*uFlt
@@ -448,12 +451,16 @@ func renderSFZTrackCore(
 				onsetScoopCents = float64(uScoop) * 2.0
 			}
 
-			relFrame := totalFrames
+			relFrame64 := int64(totalFrames)
 			if !oneShot {
-				relFrame = ev.releaseFrame
-				if relFrame < ev.startFrame+1 {
-					relFrame = ev.startFrame + 1
+				relFrame64 = int64(ev.releaseFrame)
+				if relFrame64 < int64(ev.startFrame)+1 {
+					relFrame64 = int64(ev.startFrame) + 1
 				}
+			}
+			relFrame := totalFrames
+			if relFrame64 < int64(totalFrames) {
+				relFrame = int32(relFrame64)
 			}
 			inRelease := false
 			var relAge int32
@@ -462,11 +469,12 @@ func renderSFZTrackCore(
 
 			maxEnd := totalFrames
 			if !oneShot {
-				endCand := int64(relFrame) + int64(relFrames) + 64
+				endCand := relFrame64 + int64(relFrames) + 64
 				if endCand < int64(maxEnd) {
 					maxEnd = int32(endCand)
 				}
 			}
+			atkPlusHold := int64(atkFrames) + int64(holdFrames)
 
 			var lastBlk int32 = -1
 			cc1Norm := float32(0.75)
@@ -491,10 +499,10 @@ func renderSFZTrackCore(
 						convex := t * (2.0 - t)
 						sCurve := t * t * (3.0 - 2.0*t)
 						env = lerpf(convex, sCurve, atkCurveBlend)
-					} else if age < atkFrames+holdFrames {
+					} else if int64(age) < atkPlusHold {
 						env = 1.0
 					} else if susLvl < 0.999 {
-						td := float32(age-atkFrames-holdFrames) / float32(decFrames)
+						td := float32(int64(age)-atkPlusHold) / float32(decFrames)
 						env = lerpf(susLvl, 1.0, float32(math.Exp(float64(-3.5*td))))
 					} else {
 						env = 1.0
@@ -512,18 +520,18 @@ func renderSFZTrackCore(
 				}
 
 				blk := int32(0)
-				if hasCC1 {
-					blk = clampi32(f>>6, 0, numBlocks-1)
+				if hasCC1 || hasCC11 {
+					blk = f >> 6
 				}
 				if blk != lastBlk {
 					lastBlk = blk
 					cc1Val := float32(96.0)
 					if hasCC1 {
-						cc1Val = cc1Blocks[blk]
+						cc1Val = cc1Blocks[clampi32(blk, 0, numCC1-1)]
 					}
 					cc11Val := float32(116.0)
 					if hasCC11 {
-						cc11Val = cc11Blocks[blk]
+						cc11Val = cc11Blocks[clampi32(blk, 0, numCC11-1)]
 					}
 					cc1Norm = clampf(cc1Val/127.0, 0.0, 1.0)
 					cc11Norm = clampf(cc11Val/127.0, 0.0, 1.0)
@@ -554,11 +562,15 @@ func renderSFZTrackCore(
 					curRatio *= math.Pow(2.0, vibC/1200.0)
 				}
 
-				if doLoop && pos >= float64(lEnd) {
+				if !isFinite64(curRatio) || curRatio < 0.0 {
+					curRatio = baseRatio
+				}
+
+				if doLoop && isFinite64(pos) && pos >= float64(lEnd) {
 					loopLen := float64(lEnd - lStart)
 					pos = float64(lStart) + math.Mod(pos-float64(lStart), loopLen)
 				}
-				if pos >= float64(sb.numFrames-2) || pos < 0.0 {
+				if !isFinite64(pos) || pos >= float64(sb.numFrames-2) || pos < 0.0 {
 					break
 				}
 
